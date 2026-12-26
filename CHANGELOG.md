@@ -19,7 +19,7 @@
 
 ### ⚠ BREAKING CHANGES
 
-* MetaTrader no longer runs on the host. An install from before this needs `sudo ./migrate-from-host.sh` once, then `./install.sh --brokers <the brokers you use>`. The journal and the accounts in it are kept.
+* MetaTrader no longer runs on the host.
 
 ### Features
 

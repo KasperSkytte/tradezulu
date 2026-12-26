@@ -4,7 +4,7 @@
 # Everything runs in containers: the site, an orchestrator, and one MetaTrader
 # terminal container per account, each on an image built for its broker. This
 # script writes the configuration, builds the terminal images you ask for and
-# starts the stack. It needs nothing on the host but Docker.
+# starts the stack. It needs Docker, and Python 3 to build terminal images.
 #
 # It is safe to run more than once: the configuration is kept, images that
 # exist are reused, and the stack is brought up to date.

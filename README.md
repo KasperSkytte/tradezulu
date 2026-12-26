@@ -14,8 +14,9 @@ More screenshots are in [docs/screenshots.md](docs/screenshots.md).
 
 ## Quick start
 
-You need a Linux machine with Docker and the Compose plugin. Nothing else is
-installed on the host.
+You need a Linux machine with Docker, the Compose plugin and Python 3 (used to
+read `brokers.json` when building terminal images). Everything else runs in
+containers.
 
 ```bash
 git clone https://github.com/KasperSkytte/tradezulu.git
@@ -69,9 +70,10 @@ docker compose run --rm --service-ports -e TZ_DEMO=1 tradezulu demo
 
  - Copy between Metatrader5 accounts, ideal for copying trades across multiple prop-firm funded accounts
  - Sizing that fits each account: fixed lots, a multiplier, the balance or
-  equity ratio, or a percentage of the slave's equity risked against the
-  master's stop. Lots round *down*, and a size under the broker's minimum is
-  refused rather than rounded up into more risk than you allowed.
+  equity ratio, or a set risk against the master's stop: a percentage of the
+  slave's equity or balance, or a fixed amount of money. Lots round *down*,
+  and a size under the broker's minimum is refused rather than rounded up into
+  more risk than you allowed.
  - Per-account limits on risk, lot size, open positions, direction, symbol and
   total exposure.
  - Guards that flatten the account and stop copying: equity stop below peak,
@@ -80,8 +82,10 @@ docker compose run --rm --service-ports -e TZ_DEMO=1 tradezulu demo
  - Stop and target moves follow through; a close is a close everywhere, and a
   partial close takes the same share off every copy, down to the lot step. A
   copy too small to split stays whole until the master closes the rest. Symbol
-  differences (`EURUSD`, `EURUSD.r`, `FX_EURUSD`) are resolved per account,
-  never guessed.
+  differences (`EURUSD`, `EURUSD.r`, `FX_EURUSD`) are worked out per account
+  from the broker's own symbol list. An instrument the broker names
+  differently altogether (`NAS100`, `USTEC`) needs a mapping, which you add on
+  the account; check the matches in dry-run before you arm it.
  - A copy has a deadline — one second out of the box, adjustable per account,
   counted from the moment the server hears of the master's trade. A copy that
   cannot be placed inside it is given up on rather than opened at a price the
@@ -201,7 +205,7 @@ tags, timezone, currency, theme — are all on the **Settings** page.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `TZ_SECRET_KEY` | *(random)* | Signs the session cookie. Set it, or restarts log you out. |
+| `TZ_SECRET_KEY` | *(random)* | Signs the session cookie and encrypts the stored MetaTrader passwords. Keep it: if it is lost or changed, they cannot be read. |
 | `TZ_ADMIN_USER` / `TZ_ADMIN_PASSWORD` | `admin` / — | Created on the first start. |
 | `TZ_INGEST_TOKEN` | *(generated)* | Key the terminals and the orchestrator authenticate with. |
 | `TZ_COOKIE_SECURE` | `false` | `true` when served over HTTPS. |
@@ -231,6 +235,12 @@ build, rebuild them:
 ./install.sh --brokers vantage,falcon --rebuild   # or: terminal/build.sh vantage --refresh
 ```
 
+If a broker's download is refused, build from a `setup.exe` you already have:
+
+```bash
+terminal/build.sh fxify --installer ~/Downloads/fxify5setup.exe
+```
+
 Running terminals move to the new image at the next weekly restart, or straight
 away when you press Restart on the Accounts page.
 
@@ -249,7 +259,7 @@ cd frontend && npm install && npm run dev   # proxies /api to the above
 ```bash
 cd backend  && pytest && ruff check .
 cd frontend && npm run build
-pytest orchestrator/tests
+pytest orchestrator/tests terminal/tests
 ```
 
 The terminal side is `terminal/` (the image and the supervisor inside it) and
