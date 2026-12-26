@@ -422,7 +422,7 @@ def main() -> None:
                 if failure and failure[-1] != refused:
                     refused = failure[-1]
                     log(f"login refused: {refused}")
-                    status(phase="failed", message=f"The broker refused the login: {refused}. "
+                    status(phase="rejected", message=f"The broker refused the login: {refused}. "
                            "Check the account number, password and server.")
 
         if update_waiting() and update_restarts < 3:
