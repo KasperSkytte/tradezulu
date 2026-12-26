@@ -44,6 +44,18 @@ log = logging.getLogger(__name__)
 #: position list before we believe it is gone.
 SETTLE_SECONDS = 30.0
 
+#: Why a link was closed when its position simply stopped being listed. The one
+#: reason that can be taken back: see :func:`_reinstate`.
+VANISHED = "no longer open at the broker"
+
+#: Refusals of the same close or stop change that are retried straight away,
+#: and the longest wait between attempts after that, in seconds.
+QUICK_RETRIES = 3
+MAX_RETRY_SECONDS = 60.0
+
+#: How the record of a command going out begins, to tell it from its result.
+SENT = "sent to the terminal"
+
 #: Below this, an age worked out from the master terminal's own clock is not
 #: believed. Both figures it comes from -- the broker's time now and the time
 #: the position opened -- are whole seconds, so a fill a tenth of a second old
@@ -398,7 +410,16 @@ def commands_for(db: Session, account: Account, payload: Any) -> list[dict[str, 
         )
         return []
 
-    if not account.copy_enabled or account.copy_halted:
+    # A halted account is still planned for: the planner opens nothing for it,
+    # but the copies it already holds have to follow the master out. Leaving
+    # them alone would turn "stop trading" into "stop managing".
+    if not account.copy_enabled:
+        return []
+
+    # With no link to the broker the terminal lists no positions, which reads
+    # as every copy having been closed -- and there is nothing it could carry
+    # out anyway.
+    if not getattr(payload, "connected", True):
         return []
 
     master, master_positions = _master_snapshot(db)
@@ -466,6 +487,9 @@ def commands_for(db: Session, account: Account, payload: Any) -> list[dict[str, 
             _event(db, account, action, "halted")
             continue
 
+        if _waiting_to_retry(db, account, action, now):
+            continue
+
         if account.copy_dry_run:
             _event(db, account, action, "dry_run")
             if action.type is ActionType.OPEN:
@@ -480,11 +504,12 @@ def commands_for(db: Session, account: Account, payload: Any) -> list[dict[str, 
 
 
 def _settled_master_ids(db: Session, account: Account, ids: list[int]) -> set[int]:
-    """Master positions this slave has a finished or in-flight link for.
+    """Master positions this slave already has an answer for.
 
-    Anything but ``open``: a copy that has been closed, one the broker refused,
-    and one whose command is still out with the terminal. The first two are
-    done with, and the third is not something to send twice while waiting.
+    A copy that has been closed, one the broker refused, one whose command is
+    still out with the terminal, and one that was filled but is not in the
+    terminal's list yet. None of them is something to send again. The caller
+    keeps the ones the slave demonstrably holds, which are managed as normal.
 
     Rehearsals are not answers. A dry run only ever wrote a row, so a link left
     behind by one says nothing about what this account holds and must not stop
@@ -497,7 +522,6 @@ def _settled_master_ids(db: Session, account: Account, ids: list[int]) -> set[in
             select(CopyLink.master_position_id).where(
                 CopyLink.slave_account_id == account.id,
                 CopyLink.master_position_id.in_(ids),
-                CopyLink.status != "open",
                 CopyLink.dry_run.is_(False),
             )
         ).all()
@@ -526,6 +550,7 @@ def _context_for(
     # The copier writes that into the order's comment, which is what lets a
     # fill be recognised even when the reply that announced it never arrived.
     by_comment = _by_master_comment(positions)
+    _reinstate(db, account, list(by_ticket))
     links = db.scalars(
         select(CopyLink).where(
             CopyLink.slave_account_id == account.id,
@@ -568,7 +593,7 @@ def _context_for(
                 continue
             link.status = "closed"
             link.closed_at = datetime.now(timezone.utc)
-            link.close_reason = "no longer open at the broker"
+            link.close_reason = VANISHED
             continue
         copied.append(
             CopiedPosition(
@@ -658,6 +683,75 @@ def _context_for(
         halted=account.copy_halted,
         max_copy_delay_ms=max_copy_delay_ms(settings),
     )
+
+
+def _reinstate(db: Session, account: Account, tickets: list[int]) -> None:
+    """Take back a copy that was written off as gone and is not.
+
+    A terminal that has just started is connected a moment before it has
+    synchronised, and reports no positions in between. Every copy it held is
+    then closed in the books while still open at the broker -- and a closed
+    link is final, so the master's own close would never reach it. Finding the
+    ticket in the terminal's list again settles which of the two was true.
+    """
+    if not tickets:
+        return
+    links = db.scalars(
+        select(CopyLink).where(
+            CopyLink.slave_account_id == account.id,
+            CopyLink.slave_position_id.in_(tickets),
+            CopyLink.status == "closed",
+            CopyLink.close_reason == VANISHED,
+            CopyLink.dry_run.is_(False),
+        )
+    ).all()
+    for link in links:
+        log.info("account %s still holds %s; managing it again",
+                 account.login, link.slave_position_id)
+        link.status = "open"
+        link.closed_at = None
+        link.close_reason = ""
+    if links:
+        db.flush()
+
+
+def _waiting_to_retry(db: Session, account: Account, action: Any, now: datetime) -> bool:
+    """Whether the broker has refused this often enough to wait before asking again.
+
+    A close or a stop change stays wanted until it happens, so it is planned
+    again on every heartbeat -- twice a second. That is right for a requote and
+    wrong for a market that is shut until Monday: hundreds of thousands of
+    refused orders, which is also what a prop firm bans an account for.
+
+    The first few go out at once, because being late out of a position costs
+    money. After that the wait doubles up to a minute, and it never gives up.
+    """
+    if action.type not in (ActionType.CLOSE, ActionType.MODIFY):
+        return False
+
+    recent = db.scalars(
+        select(CopyEvent)
+        .where(
+            CopyEvent.slave_account_id == account.id,
+            CopyEvent.master_position_id == action.master_position_id,
+            CopyEvent.action == action.type.value,
+        )
+        .order_by(CopyEvent.id.desc())
+        .limit(30)
+    ).all()
+    failures = 0
+    last = None
+    for event in recent:
+        if event.message.startswith(SENT):
+            continue  # the command going out, rather than what came of it
+        if event.outcome != "failed":
+            break
+        failures += 1
+        last = last or event
+    if last is None or failures < QUICK_RETRIES:
+        return False
+    wait = min(MAX_RETRY_SECONDS, 2.0 ** (failures - QUICK_RETRIES))
+    return (now - _aware(last.created_at)).total_seconds() < wait
 
 
 def _by_master_comment(positions: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
@@ -770,7 +864,7 @@ def _command(db: Session, account: Account, action: Any, budget_ms: int = 0) -> 
             direction=action.direction,
             volume=action.volume,
             rule=command_id,
-            message=f"sent to the terminal: {action.reason}"[:2000],
+            message=f"{SENT}: {action.reason}"[:2000],
         )
     )
     if action.type is ActionType.OPEN:
@@ -785,7 +879,9 @@ def _command(db: Session, account: Account, action: Any, budget_ms: int = 0) -> 
         "action": action.type.value,
         "symbol": action.slave_symbol,
         "direction": action.direction,
-        "volume": round(action.volume, 2),
+        # Already on the broker's own lot step. This only drops float noise:
+        # two decimals would turn 0.007 lots into 0.01.
+        "volume": round(action.volume, 8),
         "stop_loss": action.stop_loss or 0.0,
         "take_profit": action.take_profit or 0.0,
         "ticket": action.slave_position_id or 0,

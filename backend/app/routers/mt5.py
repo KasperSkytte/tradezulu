@@ -122,32 +122,34 @@ def _store_candles(db: Session, batches: list[Any]) -> int:
             times.append(when)
             normalised.append((when, data))
 
-        existing = set(
-            db.scalars(
-                select(Candle.time).where(
+        existing = {
+            row.time: row
+            for row in db.scalars(
+                select(Candle).where(
                     Candle.symbol == symbol,
                     Candle.timeframe == timeframe,
                     Candle.time.in_(times),
                 )
-            ).all()
-        )
-        for when, data in normalised:
-            if when in existing:
-                continue
-            existing.add(when)
-            db.add(
-                Candle(
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    time=when,
-                    open=float(data["open"]),
-                    high=float(data["high"]),
-                    low=float(data["low"]),
-                    close=float(data["close"]),
-                    volume=float(data.get("volume") or 0),
-                )
             )
-            stored += 1
+        }
+        for when, data in normalised:
+            volume = float(data.get("volume") or 0)
+            row = existing.get(when)
+            if row is None:
+                row = existing[when] = Candle(
+                    symbol=symbol, timeframe=timeframe, time=when, open=float(data["open"])
+                )
+                db.add(row)
+                stored += 1
+            elif row.open != float(data["open"]) or volume <= row.volume:
+                # The same bar again, or another broker's idea of it.
+                continue
+            # New, or the rest of a bar that was still forming when it was
+            # first sent: the newest one goes out the moment a trade closes.
+            row.high = float(data["high"])
+            row.low = float(data["low"])
+            row.close = float(data["close"])
+            row.volume = volume
     return stored
 
 
@@ -236,11 +238,24 @@ def ingest(payload: MT5IngestRequest, db: DbSession, config: AppConfig) -> MT5In
 
 
 @router.get("/cursor", dependencies=[Depends(require_ingest_auth)])
-def cursor(db: DbSession, login: Annotated[str | None, Query()] = None) -> dict[str, Any]:
-    """Tell the EA where to resume from, so it only sends what we lack."""
-    account = (
-        db.scalar(select(Account).where(Account.login == str(login))) if login else get_default_account(db)
-    )
+def cursor(
+    db: DbSession,
+    login: Annotated[str | None, Query()] = None,
+    server: Annotated[str | None, Query()] = None,
+) -> dict[str, Any]:
+    """Tell the EA where to resume from, so it only sends what we lack.
+
+    The server as well as the login, because two brokers can hand out the same
+    number, and a terminal given the other one's cursor skips its own history.
+    An Expert Advisor too old to name its server is matched on login alone.
+    """
+    if login:
+        matches = select(Account).where(Account.login == str(login)).order_by(Account.id)
+        if server:
+            matches = matches.where(func.lower(Account.server) == server.strip().lower())
+        account = db.scalar(matches)
+    else:
+        account = get_default_account(db)
     if account is None:
         return {"account_id": None, "last_deal_ticket": 0, "last_deal_time": None}
     last_ticket = db.scalar(select(func.max(Deal.ticket)).where(Deal.account_id == account.id)) or 0
@@ -394,17 +409,14 @@ def rebuild(_user: CurrentUser, db: DbSession, config: AppConfig) -> dict[str, i
     total = 0
     for account in db.scalars(select(Account)).all():
         total += rebuild_trades(
-            db, account.id, config["risk"], config["general"]["timezone"]
+            db,
+            account.id,
+            config["risk"],
+            config["general"]["timezone"],
+            times_mode=config["general"].get("times", "broker"),
         )
     db.commit()
     return {"trades": total}
-
-
-@router.get("/logs")
-def sync_logs(_user: CurrentUser, db: DbSession, limit: Annotated[int, Query(le=200)] = 20):
-    return list(
-        db.scalars(select(SyncLog).order_by(SyncLog.created_at.desc()).limit(limit)).all()
-    )
 
 
 # --- candles ----------------------------------------------------------------

@@ -967,3 +967,151 @@ class TestTheOneLotLimit:
         pair.master_holds(position())
 
         assert only_open(pair.slave_polls())["volume"] == 0.75
+
+
+# --------------------------------------------------------------------------
+# What must keep working when something else has gone wrong
+# --------------------------------------------------------------------------
+
+
+class TestAHaltedSlaveIsStillManaged:
+    """A halt stops new trades. It must not abandon the ones already open."""
+
+    def _halted_with_a_copy(self, pair):
+        pair.configure(mode="fixed_lot", fixed_lot=0.1, max_daily_drawdown_percent=3.0,
+                       breach_action="stop_opening")
+        pair.arm()
+        pair.master_holds(position(position_id=1, ticket=1))
+        pair.fill(pair.slave_polls())
+        pair.equity = 9_600.0
+        pair.slave_polls()
+        assert pair.halt_reason()
+
+    def test_the_masters_close_is_still_copied(self, pair):
+        self._halted_with_a_copy(pair)
+        pair.master_holds()
+        assert [c["action"] for c in pair.slave_polls()] == ["close"]
+
+    def test_a_moved_stop_is_still_copied(self, pair):
+        self._halted_with_a_copy(pair)
+        pair.master_holds(position(position_id=1, ticket=1, sl=1.0990))
+        assert [c["action"] for c in pair.slave_polls()] == ["modify"]
+
+    def test_a_flatten_the_broker_refused_is_tried_again(self, pair):
+        pair.configure(mode="fixed_lot", fixed_lot=0.1, max_daily_drawdown_percent=3.0)
+        pair.arm()
+        pair.master_holds(position(position_id=1, ticket=1))
+        pair.fill(pair.slave_polls())
+        pair.equity = 9_600.0
+        close = pair.slave_polls()[0]
+
+        assert [c["action"] for c in pair.slave_polls(results=[refused(close)])] == ["close"]
+
+    def test_the_halt_is_logged_once(self, pair):
+        self._halted_with_a_copy(pair)
+        for _ in range(5):
+            pair.slave_polls()
+        halts = pair.db.scalars(select(CopyEvent).where(CopyEvent.outcome == "halted")).all()
+        assert len(halts) == 1
+
+
+def refused(command, message="close rejected (10018) Market closed"):
+    return {
+        "id": command["id"], "ok": False, "action": command["action"],
+        "master_position_id": command["master_position_id"], "ticket": 0,
+        "symbol": command["symbol"], "volume": command["volume"], "message": message,
+    }
+
+
+class TestATerminalThatCannotSeeItsPositions:
+    """An empty report from a slave is as untrustworthy as one from the master."""
+
+    def _an_old_copy(self, pair):
+        pair.configure(mode="fixed_lot", fixed_lot=0.1)
+        pair.arm()
+        pair.master_holds(position(position_id=1, ticket=1))
+        pair.fill(pair.slave_polls())
+        link = pair.db.scalar(select(CopyLink).where(CopyLink.slave_account_id == pair.slave.id))
+        link.opened_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        pair.db.commit()
+
+    def _poll(self, pair, positions, **extra):
+        body = poll_body(*SLAVE, pair.balance, pair.equity, positions=positions,
+                         symbols=pair.symbols)
+        response = pair.client.post("/api/agent/poll", json={**body, **extra})
+        assert response.status_code == 200, response.text
+        pair.db.expire_all()
+        return response.json()["commands"]
+
+    def test_losing_the_broker_does_not_close_the_books(self, pair):
+        self._an_old_copy(pair)
+        assert self._poll(pair, [], connected=False) == []
+        link = pair.db.scalar(select(CopyLink).where(CopyLink.slave_account_id == pair.slave.id))
+        assert link.status == "open"
+
+    def test_a_copy_that_comes_back_is_managed_again(self, pair):
+        # Connected but not synchronised yet: the state every terminal passes
+        # through in the first second after a restart.
+        self._an_old_copy(pair)
+        assert self._poll(pair, [], connected=True) == []
+        pair.slave_polls()
+        pair.master_holds()
+        assert [c["action"] for c in pair.slave_polls()] == ["close"]
+
+    def test_a_fill_not_in_the_list_yet_is_not_opened_twice(self, pair):
+        pair.configure(mode="fixed_lot", fixed_lot=0.1, max_copy_delay_ms=0)
+        pair.arm()
+        pair.master_holds(position(position_id=1, ticket=1))
+        command = pair.slave_polls()[0]
+        done = {**refused(command, "filled"), "ok": True, "ticket": 500, "price": 1.1}
+        assert pair.slave_polls(results=[done], positions=[]) == []
+
+
+class TestWhatTheBrokerKeepsRefusing:
+    def test_a_refused_close_is_retried_at_once_and_then_backed_off(self, pair):
+        """A close at a shut market used to go out twice a second until it
+        opened: a few hundred thousand orders over a weekend."""
+        pair.configure(mode="fixed_lot", fixed_lot=0.1)
+        pair.arm()
+        pair.master_holds(position(position_id=1, ticket=1))
+        pair.fill(pair.slave_polls())
+        pair.master_holds()
+
+        sent, results = 0, []
+        for _ in range(20):
+            commands = pair.slave_polls(results=results)
+            sent += len(commands)
+            results = [refused(c) for c in commands]
+        assert 3 <= sent <= 5
+
+        # Never given up on: once the wait is over it goes out again.
+        for event in pair.db.scalars(select(CopyEvent)).all():
+            event.created_at = event.created_at - timedelta(minutes=5)
+        pair.db.commit()
+        assert [c["action"] for c in pair.slave_polls()] == ["close"]
+
+
+class TestSavingSettings:
+    def test_the_masters_positions_survive_it(self, pair):
+        """They live beside the settings. Losing them reads as the master
+        having closed everything, and every slave closes to match."""
+        pair.configure(mode="fixed_lot", fixed_lot=0.1)
+        pair.arm()
+        pair.master_holds(position(position_id=1, ticket=1))
+        pair.fill(pair.slave_polls())
+
+        response = pair.client.put(
+            f"/api/accounts/{pair.master.id}",
+            json={"name": "renamed", "login": MASTER[0], "server": MASTER[1], "settings": {}},
+        )
+        assert response.status_code == 200, response.text
+        assert pair.slave_polls() == []
+
+
+class TestFineLotSteps:
+    def test_a_thousandth_of_a_lot_is_not_rounded_up(self, pair):
+        pair.symbols = [{**symbol_spec(), "volume_min": 0.001, "volume_step": 0.001}]
+        pair.configure(mode="fixed_lot", fixed_lot=0.007)
+        pair.arm()
+        pair.master_holds(position(position_id=1, ticket=1))
+        assert [c["volume"] for c in pair.slave_polls()] == [0.007]

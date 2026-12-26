@@ -293,7 +293,7 @@ string PositionsJson()
       out += "," + JInt("ticket", (long)ticket);
       out += "," + JStr("symbol", PositionGetString(POSITION_SYMBOL));
       out += "," + JStr("direction", type == POSITION_TYPE_BUY ? "long" : "short");
-      out += "," + JNum("volume", PositionGetDouble(POSITION_VOLUME), 2);
+      out += "," + JNum("volume", PositionGetDouble(POSITION_VOLUME));
       out += "," + JNum("open_price", PositionGetDouble(POSITION_PRICE_OPEN), 8);
       out += "," + JNum("stop_loss", PositionGetDouble(POSITION_SL), 8);
       out += "," + JNum("take_profit", PositionGetDouble(POSITION_TP), 8);
@@ -507,7 +507,7 @@ void QueueResult(const string id, const string action, const bool ok,
    r += "," + JInt("master_position_id", master);
    r += "," + JStr("symbol", symbol);
    r += "," + JStr("direction", dirn);
-   r += "," + JNum("volume", volume, 2);
+   r += "," + JNum("volume", volume);
    r += "," + JNum("price", price, 8);
    r += "," + JInt("retcode", retcode);
    r += "," + JStr("message", message);
@@ -563,17 +563,19 @@ void Execute(const string cmd)
    }
 
    if(Verbose)
-      Print("TradeZulu: ", action, " ", symbol, " ", DoubleToString(volume, 2),
+      Print("TradeZulu: ", action, " ", symbol, " ", volume,
             " (master ", master, ")");
 
    bool   ok = false;
    string message = "";
    ulong  got_ticket = 0;
    double got_price = 0.0;
+   double got_volume = volume;
    int    retcode = 0;
 
    if(action == "open")
-      ok = DoOpen(symbol, dirn, volume, sl, tp, comment, got_ticket, got_price, retcode, message);
+      ok = DoOpen(symbol, dirn, volume, sl, tp, comment, got_ticket, got_price,
+                  got_volume, retcode, message);
    else if(action == "close")
       ok = DoClose((ulong)ticket, retcode, message);
    else if(action == "modify")
@@ -584,13 +586,14 @@ void Execute(const string cmd)
    if(ok) g_done++; else g_failed++;
 
    QueueResult(id, action, ok, (long)got_ticket, master, symbol, dirn,
-               volume, got_price, retcode, message);
+               got_volume, got_price, retcode, message);
 }
 
 //--- trading --------------------------------------------------------
 bool DoOpen(const string symbol, const string dirn, const double volume,
             const double sl, const double tp, const string comment,
-            ulong &out_ticket, double &out_price, int &retcode, string &message)
+            ulong &out_ticket, double &out_price, double &out_volume,
+            int &retcode, string &message)
 {
    if(!SymbolSelect(symbol, true))
    {
@@ -640,8 +643,12 @@ bool DoOpen(const string symbol, const string dirn, const double volume,
    retcode    = (int)res.retcode;
    out_ticket = res.order > 0 ? res.order : res.deal;
    out_price  = res.price;
+   out_volume = res.volume > 0.0 ? res.volume : req.volume;
 
-   if(res.retcode != TRADE_RETCODE_DONE && res.retcode != TRADE_RETCODE_PLACED)
+   // Part of the order is still a position. Reported as a failure it was
+   // written off by the server, and nothing ever closed it again.
+   if(res.retcode != TRADE_RETCODE_DONE && res.retcode != TRADE_RETCODE_PLACED &&
+      res.retcode != TRADE_RETCODE_DONE_PARTIAL)
    {
       message = StringFormat("order not filled (%d) %s", res.retcode, res.comment);
       return false;
@@ -765,14 +772,39 @@ double NormalizeVolume(const string symbol, const double volume)
    if(step <= 0.0)
       step = 0.01;
 
+   // To as many decimals as the step has. A fixed two turned 0.007 lots on a
+   // 0.001 step into 0.01 -- rounded up, on the instruments with small steps.
+   int digits = 0;
+   while(digits < 8 && MathAbs(NormalizeDouble(step, digits) - step) > 1e-9)
+      digits++;
+
    double out = MathFloor(volume / step + 1e-8) * step;
-   out = NormalizeDouble(out, 2);
+   out = NormalizeDouble(out, digits);
    if(out > vmax) out = vmax;
    if(out < vmin) return 0.0;
    return out;
 }
 
 //--- plumbing -------------------------------------------------------
+// Server names have spaces in them ("VantageMarkets-Live 8"), and MQL5 has no
+// function for this.
+string UrlEncode(const string text)
+{
+   uchar bytes[];
+   int len = StringToCharArray(text, bytes, 0, WHOLE_ARRAY, CP_UTF8) - 1;
+   string out = "";
+   for(int i = 0; i < len; i++)
+   {
+      uchar c = bytes[i];
+      if((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+         c == '-' || c == '_' || c == '.' || c == '~')
+         out += CharToString(c);
+      else
+         out += StringFormat("%%%02X", c);
+   }
+   return out;
+}
+
 bool HttpGet(const string path, string &reply)
 {
    string url = ServerUrl + path;
@@ -860,7 +892,7 @@ string DealJson(const ulong deal_ticket)
    out += "," + JStr("symbol", symbol);
    out += "," + JInt("type",  HistoryDealGetInteger(deal_ticket, DEAL_TYPE));
    out += "," + JInt("entry", entry);
-   out += "," + JNum("volume", HistoryDealGetDouble(deal_ticket, DEAL_VOLUME), 2);
+   out += "," + JNum("volume", HistoryDealGetDouble(deal_ticket, DEAL_VOLUME));
    out += "," + JNum("price",  HistoryDealGetDouble(deal_ticket, DEAL_PRICE), digits);
    out += "," + JNum("profit", HistoryDealGetDouble(deal_ticket, DEAL_PROFIT), 2);
    out += "," + JNum("commission", HistoryDealGetDouble(deal_ticket, DEAL_COMMISSION), 2);
@@ -900,7 +932,9 @@ string AccountJson()
 void FetchCursor()
 {
    string reply;
-   string path = "/mt5/cursor?login=" + (string)AccountInfoInteger(ACCOUNT_LOGIN);
+   // The server too: two brokers can hand out the same account number.
+   string path = "/mt5/cursor?login=" + (string)AccountInfoInteger(ACCOUNT_LOGIN)
+               + "&server=" + UrlEncode(AccountInfoString(ACCOUNT_SERVER));
    if(!HttpGet(path, reply))
       return;
 
