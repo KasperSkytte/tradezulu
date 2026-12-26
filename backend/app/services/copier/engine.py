@@ -11,7 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from enum import Enum
-from typing import Any
 
 from .risk import (
     BreachAction,
@@ -59,17 +58,6 @@ class Action:
     slave_position_id: int | None = None
     reason: str = ""
     rule: str = ""
-
-    def as_event(self) -> dict[str, Any]:
-        return {
-            "action": self.type.value,
-            "master_position_id": self.master_position_id,
-            "symbol": self.slave_symbol or self.symbol,
-            "direction": self.direction,
-            "volume": self.volume,
-            "rule": self.rule,
-            "message": self.reason,
-        }
 
 
 @dataclass
@@ -219,14 +207,17 @@ def plan(
         guard = check_consistency(context.snapshot, context.risk, today)
 
     if guard.verdict is Verdict.HALT:
-        actions.append(
-            Action(
-                ActionType.HALT,
-                0,
-                reason=guard.reason,
-                rule=guard.rule,
+        # Said once. The guard usually stays tripped, and what it closes is
+        # asked for again below until the broker has actually closed it.
+        if not context.halted:
+            actions.append(
+                Action(
+                    ActionType.HALT,
+                    0,
+                    reason=guard.reason,
+                    rule=guard.rule,
+                )
             )
-        )
         if context.risk.breach_action is BreachAction.CLOSE_ALL or (
             context.risk.breach_action is BreachAction.FLATTEN_ON_EQUITY_STOP
             and guard.rule.startswith("equity_stop")
@@ -247,7 +238,9 @@ def plan(
                 )
                 already_closing.add(copied.master_position_id)
         # Nothing below this point may add exposure.
-        return actions
+        return actions + _mirror_actions(
+            by_master_id, context, already_closing, mirror_stops
+        )
 
     if guard.verdict is Verdict.SKIP:
         # A guard that refuses rather than halts -- an equity nobody can read,
