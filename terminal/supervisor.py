@@ -53,6 +53,11 @@ PERSIST = ("Config", "Bases", "MQL5", "Profiles", "logs")
 #: counts as the account changing, and by default that turns trading off.
 FLAGS = {"Enabled": "1", "Account": "0", "Profile": "0", "Chart": "0", "Api": "0"}
 
+#: The chart the Expert Advisor is started on. Set per broker in brokers.json: a
+#: broker that only has EURUSD.r has no EURUSD, and MetaTrader then opens an
+#: empty chart, waits a minute for the symbol and removes the Expert Advisor.
+CHART_SYMBOL = os.environ.get("TZ_CHART_SYMBOL") or "EURUSD"
+
 WEBREQUEST_ATTEMPTS = 3
 STATUS: dict = {}
 
@@ -197,7 +202,7 @@ def write_startup(entry: dict | None) -> None:
     only accepts from here; without one it is rewritten password-free, which
     is done as soon as the terminal has logged in and saved its own copy."""
     lines = ["[StartUp]", "Expert=TradeZuluCopier", "ExpertParameters=TradeZuluCopier.set",
-             "Symbol=EURUSD", "Period=H1"]
+             f"Symbol={CHART_SYMBOL}", "Period=H1"]
     if entry:
         lines += ["", "[Common]", f"Login={entry['login']}", f"Password={entry['password']}",
                   f"Server={entry['server']}"]
@@ -325,6 +330,19 @@ def allow_webrequest(login: str, url: str) -> bool:
     return True
 
 
+def expert_failure(text: str) -> str:
+    """Why MetaTrader last gave up on starting the Expert Advisor, from its own
+    log; empty if it has not, or if it has loaded it again since."""
+    failure = ""
+    for line in text.splitlines():
+        found = re.search(r"initializing of TradeZuluCopier \((.*)\) failed with code (.*)", line)
+        if found:
+            failure = f"{found[1]}: code {found[2]}"
+        elif re.search(r"expert TradeZuluCopier \(.*\) loaded successfully", line):
+            failure = ""
+    return failure
+
+
 def heard_from(entry: dict | None, since: float) -> bool:
     seen = (entry or {}).get("last_seen")
     if not seen:
@@ -449,6 +467,14 @@ def main() -> None:
             status(phase="running", message="", attempts=tries)
         elif reported:
             status(phase="quiet", message="The Expert Advisor was reporting and has stopped.")
+        elif authorized and (failure := expert_failure(text)):
+            # Not a matter of permissions, so more WebRequest clicks cannot help.
+            if STATUS.get("phase") != "failed":
+                log(f"the Expert Advisor was not started: {failure}")
+            status(phase="failed", attempts=tries,
+                   message=f"Logged in, but MetaTrader could not start the Expert Advisor ({failure}). "
+                           f"If this broker has no symbol called {CHART_SYMBOL}, set chart_symbol "
+                           "for it in brokers.json and rebuild its image.")
         elif authorized:
             if tries < WEBREQUEST_ATTEMPTS and time.time() - started > 20 and time.time() - last_try > 60:
                 tries += 1

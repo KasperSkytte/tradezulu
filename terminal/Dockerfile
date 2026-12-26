@@ -71,6 +71,10 @@ USER root
 RUN mkdir -p /data && chown 1000:1000 /data
 USER 1000
 
+# The symbol whose chart the Expert Advisor is started on, as this broker spells it.
+ARG CHART_SYMBOL=EURUSD
+ENV TZ_CHART_SYMBOL=${CHART_SYMBOL}
+
 ARG MT5_BUILD=""
 ARG WINE_LABEL=""
 LABEL org.opencontainers.image.title="TradeZulu terminal" \

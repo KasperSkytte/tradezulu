@@ -55,7 +55,7 @@ jobs:
         run: pip install ruff pytest
 
       # The backend's configuration, so every part is held to one standard.
-      # F821 matters most: the supervisor has no test suite to find an
+      # F821 matters most: the supervisor's main loop has no test to find an
       # undefined name for it, only a terminal that stops on reaching it.
       - name: Lint
         run: ruff check --config backend/pyproject.toml orchestrator/ terminal/
@@ -63,8 +63,8 @@ jobs:
       # Which image an account gets, when a container is replaced, when the
       # weekly restart runs. None of it needs Docker, so none of it goes
       # untested.
-      - name: Test the orchestrator
-        run: pytest orchestrator/tests -q
+      - name: Test the orchestrator and the supervisor
+        run: pytest orchestrator/tests terminal/tests -q
 
       - name: brokers.json is valid and complete
         run: |

@@ -72,6 +72,7 @@ for broker in "${targets[@]}"; do
   installer="$(field "${broker}" 'e["installer"]')"
   wine_branch="$(field "${broker}" 'e["wine"]["branch"]')"
   wine_version="$(field "${broker}" 'e["wine"]["version"]')"
+  chart_symbol="$(field "${broker}" 'e.get("chart_symbol", "EURUSD")')"
   wine_short="${wine_version%%~*}"
   wine_short="${wine_short%.0.0}"            # 11.0.0.0 -> 11.0
   scratch="${REPO}:build-${broker}"
@@ -80,6 +81,7 @@ for broker in "${targets[@]}"; do
         --build-arg "BROKER=${broker}" --build-arg "INSTALLER=${installer}"
         --build-arg "WINE_BRANCH=${wine_branch}" --build-arg "WINE_VERSION=${wine_version}"
         --build-arg "WINE_LABEL=${wine_short}" --build-arg "REFRESH=${refresh}"
+        --build-arg "CHART_SYMBOL=${chart_symbol}"
         --build-context "installer=${installer_dir}")
 
   echo "== ${broker}: wine ${wine_branch} ${wine_short}"

@@ -226,6 +226,12 @@ to offer in the account form. Then:
 terminal/build.sh <broker>
 ```
 
+If the broker spells its symbols differently — `EURUSD.r` rather than `EURUSD`,
+which its Market Watch shows — set `chart_symbol` to its name for EURUSD. The
+Expert Advisor is started on that symbol's chart, and on a symbol that does not
+exist MetaTrader removes it again after a minute: logged in, balance showing, no
+Expert Advisor.
+
 A broker that ships a new MetaTrader build needs nothing but a rebuild — the
 installer always fetches the current one:
 

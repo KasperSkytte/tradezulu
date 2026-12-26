@@ -22,6 +22,10 @@
     "             installers: the branded ones pass on 11.0 stable, the generic",
     "             MetaQuotes one needs 11.21. A build that is refused fails",
     "             terminal/build.sh with a message saying so.",
+    "  chart_symbol  the symbol whose chart the Expert Advisor is started on.",
+    "             EURUSD unless said otherwise. A broker that spells it",
+    "             differently (EURUSD.r) must say so: MetaTrader will not start",
+    "             an Expert Advisor on a symbol the broker does not have.",
     "  matches    substrings that identify this broker from a server name, used",
     "             to pick the image. The server name is what decides, because",
     "             it always arrives correct -- it comes from the broker.",
@@ -100,6 +104,7 @@
     "servers": [
       "FXIFY-Server"
     ],
+    "chart_symbol": "EURUSD.r",
     "tradingview_prefix": "",
     "wine": {
       "branch": "devel",
