@@ -186,7 +186,7 @@ the start-up file, and starts MetaTrader. Then it watches:
 |---|---|
 | logged in, nothing reported after 20 s | grant the WebRequest permission, up to 3 times a minute apart |
 | still nothing | phase *failed*: "logged in, but the Expert Advisor never reached TradeZulu" |
-| the broker refused the login | phase *failed*, with the broker's reason; it keeps the screen up and keeps watching, so a corrected password is picked up |
+| the broker refused the login | phase *rejected*, with the broker's reason; it keeps the screen up and keeps watching, so a corrected password is picked up |
 | MetaTrader's anti-debugger check refused this Wine | phase *failed*, permanently: the image needs another Wine version |
 | an update is downloaded and wants a restart | restart MetaTrader so it installs on the way up |
 | MetaTrader exited | start it again, backing off |
@@ -210,8 +210,9 @@ Terminals are restarted every Sunday at 3am by default — change it on the
 MetaTrader downloads updates while it runs and then asks to restart to install
 them. The supervisor answers that itself, but a scheduled restart is when
 terminals move to a newer image, and the quietest hour of the week is the
-right time for both. The window is checked rather than scheduled, so a machine
-that was off on Sunday restarts its terminals when it comes back.
+right time for both. The window is that hour to midnight on that day, so a
+machine that was off at 3am still restarts them when it comes back on Sunday;
+one that was off all day waits for the next.
 
 ---
 
@@ -246,6 +247,7 @@ installer:
 | | WineHQ 10.0 | WineHQ 11.0 | WineHQ 11.21 |
 |---|---|---|---|
 | broker terminals, build 6295–6296 | ❌ | ✅ | ✅ |
+| a terminal already on build 6410 | | ✅ | ✅ |
 | the generic MetaQuotes installer | | ❌ | ✅ |
 
 That is why the Wine version is set per broker, in `brokers.json`, and is part
