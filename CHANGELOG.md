@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.2](https://github.com/KasperSkytte/tradezulu/compare/v2.1.1...v2.1.2) (2026-12-26)
+
+
+### Documentation
+
+* bring the readme up to date ([3d762bb](https://github.com/KasperSkytte/tradezulu/commit/3d762bbe4b4e13c55d7963bbcbd6dd170fd71398))
+
 ## [2.1.1](https://github.com/KasperSkytte/tradezulu/compare/v2.1.0...v2.1.1) (2026-12-26)
 
 
