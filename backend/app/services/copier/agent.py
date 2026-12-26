@@ -427,7 +427,9 @@ def commands_for(db: Session, account: Account, payload: Any) -> list[dict[str, 
         return []
 
     now = datetime.now(timezone.utc)
-    context = _context_for(db, account, payload, positions)
+    context = _context_for(
+        db, account, payload, positions, {p.position_id: p.volume for p in master_positions}
+    )
     # Building the context may have settled a link that was still in flight --
     # adopted it, or given up on it. The session runs with autoflush off, so
     # push that before the query below reads the statuses back.
@@ -496,6 +498,8 @@ def commands_for(db: Session, account: Account, payload: Any) -> list[dict[str, 
                 _link(db, account, action, ticket=0, dry_run=True)
             elif action.type is ActionType.CLOSE:
                 _close_link(db, account, action, "dry run")
+            elif action.type is ActionType.REDUCE:
+                _reduce_dry_run(db, account, action, master_positions)
             continue
 
         commands.append(_command(db, account, action, _budget_ms(action, deadline, ages)))
@@ -543,7 +547,11 @@ def _budget_ms(action: Any, deadline: int, ages: dict[int, float]) -> int:
 
 
 def _context_for(
-    db: Session, account: Account, payload: Any, positions: list[dict[str, Any]]
+    db: Session,
+    account: Account,
+    payload: Any,
+    positions: list[dict[str, Any]],
+    master_volumes: dict[int, float],
 ) -> SlaveContext:
     by_ticket = {int(p["ticket"]): p for p in positions}
     # What the terminal holds, by the master position each one was opened for.
@@ -578,6 +586,8 @@ def _context_for(
                     open_price=link.open_price,
                     stop_loss=link.stop_loss,
                     take_profit=link.take_profit,
+                    master_volume=link.master_volume,
+                    opened_volume=link.slave_volume,
                 )
             )
             continue
@@ -595,6 +605,11 @@ def _context_for(
             link.closed_at = datetime.now(timezone.utc)
             link.close_reason = VANISHED
             continue
+        if not link.master_volume and link.master_position_id in master_volumes:
+            # Copied before the master's size was written down. Measured from
+            # here on: what it has closed already cannot be known any more.
+            link.master_volume = master_volumes[link.master_position_id]
+            link.slave_volume = float(row["volume"])
         copied.append(
             CopiedPosition(
                 master_position_id=link.master_position_id,
@@ -606,6 +621,8 @@ def _context_for(
                 stop_loss=row.get("stop_loss"),
                 take_profit=row.get("take_profit"),
                 profit=float(row.get("profit", 0.0)),
+                master_volume=link.master_volume,
+                opened_volume=link.slave_volume,
             )
         )
 
@@ -726,7 +743,7 @@ def _waiting_to_retry(db: Session, account: Account, action: Any, now: datetime)
     The first few go out at once, because being late out of a position costs
     money. After that the wait doubles up to a minute, and it never gives up.
     """
-    if action.type not in (ActionType.CLOSE, ActionType.MODIFY):
+    if action.type not in (ActionType.CLOSE, ActionType.REDUCE, ActionType.MODIFY):
         return False
 
     recent = db.scalars(
@@ -888,6 +905,8 @@ def _command(db: Session, account: Account, action: Any, budget_ms: int = 0) -> 
         "master_position_id": action.master_position_id,
         "comment": f"TZ {action.master_position_id}",
     }
+    if action.type is ActionType.REDUCE:
+        command["keep"] = action.keep
     if budget_ms > 0:
         command["max_age_ms"] = budget_ms
     return command
@@ -915,6 +934,7 @@ def _pending_link(db: Session, account: Account, action: Any) -> CopyLink:
     link.symbol = action.symbol
     link.slave_symbol = action.slave_symbol
     link.direction = action.direction
+    link.master_volume = action.master_volume
     link.slave_volume = action.volume
     link.stop_loss = action.stop_loss
     link.take_profit = action.take_profit
@@ -1060,6 +1080,7 @@ def _link(db: Session, account: Account, action: Any, ticket: int, dry_run: bool
             symbol=action.symbol,
             slave_symbol=action.slave_symbol,
             direction=action.direction,
+            master_volume=action.master_volume,
             slave_volume=action.volume,
             stop_loss=action.stop_loss,
             take_profit=action.take_profit,
@@ -1068,6 +1089,25 @@ def _link(db: Session, account: Account, action: Any, ticket: int, dry_run: bool
             dry_run=dry_run,
         )
     )
+
+
+def _reduce_dry_run(
+    db: Session, account: Account, action: Any, master_positions: list[MasterPosition]
+) -> None:
+    """Shrink a rehearsed copy. No terminal holds it, so the link is the only
+    place its size lives, and the next partial is measured from the new one."""
+    link = db.scalar(
+        select(CopyLink).where(
+            CopyLink.slave_account_id == account.id,
+            CopyLink.master_position_id == action.master_position_id,
+            CopyLink.status == "open",
+        )
+    )
+    if link is not None:
+        link.slave_volume = action.keep
+        link.master_volume = next(
+            p.volume for p in master_positions if p.position_id == action.master_position_id
+        )
 
 
 def _close_link(db: Session, account: Account, action: Any, reason: str) -> None:

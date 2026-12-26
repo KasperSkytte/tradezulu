@@ -1115,3 +1115,115 @@ class TestFineLotSteps:
         pair.arm()
         pair.master_holds(position(position_id=1, ticket=1))
         assert [c["volume"] for c in pair.slave_polls()] == [0.007]
+
+
+class TestPartialCloses:
+    """The master takes some off; every copy gives up the same share."""
+
+    def _copied(self, pair, lots=0.1, **settings):
+        pair.configure(mode="fixed_lot", fixed_lot=lots, **settings)
+        pair.arm()
+        pair.master_holds(position(position_id=1, ticket=1, volume=1.0))
+        pair.fill(pair.slave_polls())
+
+    def _master_keeps(self, pair, volume, **changes):
+        pair.master_holds(position(position_id=1, ticket=1, volume=volume, **changes))
+        return pair.slave_polls()
+
+    def _carry_out(self, pair, commands):
+        for command in commands:
+            assert command["action"] == "reduce"
+            pair.held[0]["volume"] = command["keep"]
+
+    def test_half_off_the_master_is_half_off_the_slave(self, pair):
+        self._copied(pair)
+        commands = self._master_keeps(pair, 0.5)
+        assert [(c["action"], c["ticket"], c["volume"], c["keep"]) for c in commands] == [
+            ("reduce", 500, 0.05, 0.05)
+        ]
+        self._carry_out(pair, commands)
+        assert pair.slave_polls() == []
+
+    def test_several_in_a_row_do_not_drift(self, pair):
+        self._copied(pair)
+        kept = []
+        for left in (0.75, 0.5, 0.25):
+            self._carry_out(pair, self._master_keeps(pair, left))
+            kept.append(pair.held[0]["volume"])
+        assert kept == [0.08, 0.05, 0.03]
+        pair.master_holds()
+        assert [c["action"] for c in pair.slave_polls()] == ["close"]
+
+    def test_a_stop_moved_at_the_same_time_follows_too(self, pair):
+        self._copied(pair)
+        commands = self._master_keeps(pair, 0.5, sl=1.1000)
+        assert [c["action"] for c in commands] == ["reduce", "modify"]
+
+    def test_it_does_not_depend_on_mirroring_stops(self, pair):
+        self._copied(pair, mirror_stops=False)
+        assert [c["action"] for c in self._master_keeps(pair, 0.5)] == ["reduce"]
+
+    def test_a_halted_slave_reduces_as_well(self, pair):
+        self._copied(pair, max_daily_drawdown_percent=3.0, breach_action="stop_opening")
+        pair.equity = 9_600.0
+        pair.slave_polls()
+        assert pair.halt_reason()
+        assert [c["action"] for c in self._master_keeps(pair, 0.5)] == ["reduce"]
+
+    def test_the_smallest_lot_stays_whole_and_says_so_once(self, pair):
+        self._copied(pair, lots=0.01)
+        for _ in range(5):
+            assert self._master_keeps(pair, 0.5) == []
+        assert [e.rule for e in pair.skips()] == ["partial_too_small"]
+        pair.master_holds()
+        assert [c["action"] for c in pair.slave_polls()] == ["close"]
+
+    def test_it_never_goes_under_the_brokers_minimum(self, pair):
+        self._copied(pair, lots=0.02)
+        assert [c["keep"] for c in self._master_keeps(pair, 0.1)] == [0.01]
+
+    def test_a_copy_already_reduced_by_hand_is_left_alone(self, pair):
+        self._copied(pair)
+        pair.held[0]["volume"] = 0.04
+        assert self._master_keeps(pair, 0.5) == []
+
+    def test_the_master_adding_to_a_trade_adds_nothing(self, pair):
+        self._copied(pair)
+        assert self._master_keeps(pair, 2.0) == []
+        assert self._master_keeps(pair, 1.0) == []
+
+    def test_a_partly_filled_copy_is_measured_from_what_it_got(self, pair):
+        self._copied(pair)
+        link = pair.db.scalar(select(CopyLink))
+        link.slave_volume = pair.held[0]["volume"] = 0.06
+        pair.db.commit()
+        assert [c["keep"] for c in self._master_keeps(pair, 0.5)] == [0.03]
+
+    def test_a_copy_from_before_this_existed_is_measured_from_now(self, pair):
+        self._copied(pair)
+        link = pair.db.scalar(select(CopyLink))
+        link.master_volume = 0.0
+        pair.db.commit()
+        assert self._master_keeps(pair, 0.8) == []
+        assert [c["keep"] for c in self._master_keeps(pair, 0.4)] == [0.05]
+
+    def test_a_refusal_backs_off(self, pair):
+        self._copied(pair)
+        results, sent = [], 0
+        for _ in range(12):
+            pair.master_holds(position(position_id=1, ticket=1, volume=0.5))
+            commands = pair.slave_polls(results=results)
+            sent += len(commands)
+            results = [refused(c) for c in commands]
+        assert 3 <= sent <= 5
+
+    def test_a_rehearsal_records_it_once(self, pair):
+        pair.configure(mode="fixed_lot", fixed_lot=0.1)
+        pair.arm(dry_run=True)
+        pair.master_holds(position(position_id=1, ticket=1, volume=1.0))
+        pair.slave_polls()
+        for _ in range(3):
+            assert self._master_keeps(pair, 0.5) == []
+        events = pair.db.scalars(select(CopyEvent).where(CopyEvent.action == "reduce")).all()
+        assert [(e.outcome, e.volume) for e in events] == [("dry_run", 0.05)]
+        assert pair.db.scalar(select(CopyLink)).slave_volume == 0.05

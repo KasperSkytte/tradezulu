@@ -577,7 +577,15 @@ void Execute(const string cmd)
       ok = DoOpen(symbol, dirn, volume, sl, tp, comment, got_ticket, got_price,
                   got_volume, retcode, message);
    else if(action == "close")
-      ok = DoClose((ulong)ticket, retcode, message);
+      ok = DoClose((ulong)ticket, 0.0, retcode, message);
+   else if(action == "reduce")
+   {
+      double keep = StringToDouble(JsonValue(cmd, "keep"));
+      if(keep > 0.0)
+         ok = DoClose((ulong)ticket, keep, retcode, message);
+      else
+         message = "asked to reduce a position without saying to what";
+   }
    else if(action == "modify")
       ok = DoModify((ulong)ticket, sl, tp, retcode, message);
    else
@@ -662,7 +670,9 @@ bool DoOpen(const string symbol, const string dirn, const double volume,
    return true;
 }
 
-bool DoClose(const ulong ticket, int &retcode, string &message)
+// Closes the position, or all but ``keep`` lots of it. What is left rather than
+// what goes, so a command that arrives twice does nothing the second time.
+bool DoClose(const ulong ticket, const double keep, int &retcode, string &message)
 {
    if(!PositionSelectByTicket(ticket))
    {
@@ -673,6 +683,16 @@ bool DoClose(const ulong ticket, int &retcode, string &message)
 
    string symbol = PositionGetString(POSITION_SYMBOL);
    bool   is_long = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+   double volume  = PositionGetDouble(POSITION_VOLUME);
+   if(keep > 0.0)
+   {
+      volume = NormalizeVolume(symbol, volume - keep);
+      if(volume <= 0.0)
+      {
+         message = "already down to " + DoubleToString(keep, 2) + " lots";
+         return true;
+      }
+   }
 
    MqlTick tick;
    if(!SymbolInfoTick(symbol, tick))
@@ -688,7 +708,7 @@ bool DoClose(const ulong ticket, int &retcode, string &message)
 
    req.action       = TRADE_ACTION_DEAL;
    req.symbol       = symbol;
-   req.volume       = PositionGetDouble(POSITION_VOLUME);
+   req.volume       = volume;
    req.type         = is_long ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
    req.position     = ticket;
    req.price        = is_long ? tick.bid : tick.ask;
@@ -710,7 +730,7 @@ bool DoClose(const ulong ticket, int &retcode, string &message)
       message = StringFormat("close not filled (%d) %s", res.retcode, res.comment);
       return false;
    }
-   message = "closed at " + DoubleToString(res.price, 8);
+   message = (keep > 0.0 ? "partly closed at " : "closed at ") + DoubleToString(res.price, 8);
    return true;
 }
 

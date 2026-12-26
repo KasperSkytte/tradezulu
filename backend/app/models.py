@@ -377,7 +377,7 @@ class CopyEvent(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     slave_account_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     master_position_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
-    # open | close | modify | skip | halt | resume | error
+    # open | close | reduce | modify | skip | halt | resume | error
     action: Mapped[str] = mapped_column(String(16), default="open", index=True)
     # ok | skipped | halted | failed | dry_run
     outcome: Mapped[str] = mapped_column(String(16), default="ok", index=True)
