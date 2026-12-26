@@ -10,7 +10,8 @@
 # installer or compiler that refuses this Wine fails the build, loudly, rather
 # than a terminal on a screen nobody is watching.
 #
-# Build context: the repository root.
+# Build context: the repository root. A second one, "installer", holds the
+# broker's setup.exe when it was given by hand, and is empty otherwise.
 
 ARG UBUNTU=24.04
 
@@ -55,6 +56,7 @@ ARG INSTALLER
 # broker's current build instead of the cached one.
 ARG REFRESH=0
 COPY --chown=1000:1000 terminal/install-mt5.sh /opt/tz/
+COPY --from=installer --chown=1000:1000 . /opt/tz/installer/
 RUN echo "refresh ${REFRESH}" && /opt/tz/install-mt5.sh "${INSTALLER}"
 
 COPY --chown=1000:1000 mt5/TradeZuluCopier.mq5 /opt/tz/ea/

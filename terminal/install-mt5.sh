@@ -12,8 +12,17 @@ Xvfb :1 -ac -screen 0 1400x1000x24 >/dev/null 2>&1 &
 sleep 2
 openbox >/dev/null 2>&1 &
 
-echo "downloading ${INSTALLER}"
-curl -fsSL --retry 3 -o /tmp/setup.exe "${INSTALLER}"
+if [ -s /opt/tz/installer/setup.exe ]; then
+  echo "using the installer that was given"
+  cp /opt/tz/installer/setup.exe /tmp/setup.exe
+else
+  echo "downloading ${INSTALLER}"
+  curl -fsSL --retry 3 -o /tmp/setup.exe "${INSTALLER}" || {
+    echo "error: could not download the installer. If this machine is being refused," >&2
+    echo "       download it elsewhere and pass it with: build.sh <broker> --installer <file>" >&2
+    exit 4
+  }
+fi
 
 echo "installing"
 wine /tmp/setup.exe /auto >/dev/null 2>&1 &

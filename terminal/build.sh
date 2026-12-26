@@ -5,6 +5,10 @@
 #   terminal/build.sh vantage --refresh  # run the installer again for the
 #                                          broker's current MetaTrader build
 #   terminal/build.sh all                # every broker in brokers.json
+#   terminal/build.sh fxify --installer ~/Downloads/fxify5setup.exe
+#                                        # a setup.exe you already have, for when
+#                                          its download is refused. It still
+#                                          fetches MetaTrader itself.
 #
 # Tags:
 #   tradezulu-terminal:<broker>-<mt5 build>-wine<wine version>   e.g.
@@ -21,18 +25,34 @@ ROOT="$(dirname "${HERE}")"
 REPO="${TZ_TERMINAL_REPO:-tradezulu-terminal}"
 BROKERS="${ROOT}/brokers.json"
 
+usage() { sed -n '2,/^set -/p' "$0" | sed '$d'; }
+
 refresh=0
+given=""
 targets=()
-for arg in "$@"; do
-  case "${arg}" in
+while [ $# -gt 0 ]; do
+  case "$1" in
     --refresh) refresh="$(date +%s)" ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
-    *) targets+=("${arg}") ;;
+    --installer) [ $# -ge 2 ] || { usage; exit 2; }; given="$2"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) targets+=("$1") ;;
   esac
+  shift
 done
-[ "${#targets[@]}" -gt 0 ] || { sed -n '2,18p' "$0"; exit 2; }
+[ "${#targets[@]}" -gt 0 ] || { usage; exit 2; }
 if [ "${targets[0]}" = "all" ]; then
   mapfile -t targets < <(python3 -c 'import json,sys; print("\n".join(k for k,v in json.load(open(sys.argv[1])).items() if isinstance(v,dict)))' "${BROKERS}")
+fi
+
+installer_dir="$(mktemp -d)"
+trap 'rm -rf "${installer_dir}"' EXIT
+if [ -n "${given}" ]; then
+  if [ "${#targets[@]}" -ne 1 ] || [ "${targets[0]}" = "all" ]; then
+    echo "error: --installer is one broker's setup.exe; name that one broker" >&2; exit 2
+  fi
+  [ -s "${given}" ] || { echo "error: no installer at ${given}" >&2; exit 2; }
+  cp "${given}" "${installer_dir}/setup.exe"
+  chmod 644 "${installer_dir}/setup.exe"
 fi
 
 field() {  # field <broker> <python expression over entry e>
@@ -59,7 +79,8 @@ for broker in "${targets[@]}"; do
   args=(-f "${HERE}/Dockerfile"
         --build-arg "BROKER=${broker}" --build-arg "INSTALLER=${installer}"
         --build-arg "WINE_BRANCH=${wine_branch}" --build-arg "WINE_VERSION=${wine_version}"
-        --build-arg "WINE_LABEL=${wine_short}" --build-arg "REFRESH=${refresh}")
+        --build-arg "WINE_LABEL=${wine_short}" --build-arg "REFRESH=${refresh}"
+        --build-context "installer=${installer_dir}")
 
   echo "== ${broker}: wine ${wine_branch} ${wine_short}"
   docker build "${args[@]}" -t "${scratch}" "${ROOT}"

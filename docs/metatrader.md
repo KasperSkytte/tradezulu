@@ -236,6 +236,13 @@ terminal/build.sh vantage --refresh   # tradezulu-terminal:vantage-<new build>-w
 Running terminals move to it at the next weekly restart, or when restarted from
 the Accounts page.
 
+If the installer's download is refused, fetch it on another machine and pass it
+in. MetaTrader itself still comes from MetaQuotes, usually from other servers:
+
+```bash
+terminal/build.sh fxify --installer ~/Downloads/fxify5setup.exe
+```
+
 ### Picking a Wine version
 
 MetaTrader has an anti-debugger check, and some Wine builds trip it. When they
