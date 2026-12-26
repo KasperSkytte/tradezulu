@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.0.0](https://github.com/KasperSkytte/tradezulu/compare/v1.36.1...v2.0.0) (2026-11-12)
+## [2.0.0](https://github.com/KasperSkytte/tradezulu/compare/v1.36.1...v2.0.0) (2026-12-26)
 
 
 ### ⚠ BREAKING CHANGES
@@ -9,17 +9,23 @@
 
 ### Features
 
+* **brokers:** add FXIFY ([7debe72](https://github.com/KasperSkytte/tradezulu/commit/7debe7295ec621183f3fe52366712cd7fb995913))
+* **copier:** copy partial closes ([31c1df1](https://github.com/KasperSkytte/tradezulu/commit/31c1df160cdf7cbd69101b54d4d669f452773da5))
 * run every MetaTrader terminal in its own container ([9b07c54](https://github.com/KasperSkytte/tradezulu/commit/9b07c542dda60fcd5962c4ea11fe1445a9ba1d6b))
 
 
 ### Bug fixes
 
+* **copier:** never lose track of a position a slave still holds ([bfed0a5](https://github.com/KasperSkytte/tradezulu/commit/bfed0a58d68d36858c6bd2390d9781d6cd1724d0))
+* **deps:** update react-router past its published advisories ([3af552c](https://github.com/KasperSkytte/tradezulu/commit/3af552ca0c3c2e9f4d8b6acc29c891645a0bc9c5))
 * **ea:** resend the symbol list after a failed poll ([73ee9f8](https://github.com/KasperSkytte/tradezulu/commit/73ee9f8cf56445b25c28b3826354d65dc5f185ec))
+* **orchestrator:** keep one bad container or answer from affecting the rest ([7825c84](https://github.com/KasperSkytte/tradezulu/commit/7825c84ad62231002cb40744af3aa5d332cd3574))
 
 
 ### Refactoring
 
 * drop what only an upgrade from the host-based version needed ([b76cdf4](https://github.com/KasperSkytte/tradezulu/commit/b76cdf431a5b7bf9955bbc713224e9d4a2d29f07))
+* remove code nothing uses ([5093b6b](https://github.com/KasperSkytte/tradezulu/commit/5093b6b9a238e5d0a37d9139820e08b353c30217))
 * remove the host provisioner now that terminals run in containers ([c13c000](https://github.com/KasperSkytte/tradezulu/commit/c13c000146d8259ff836270d4fa6d9d4f8cf884c))
 
 
