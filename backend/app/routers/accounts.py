@@ -15,7 +15,6 @@ protect real money:
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
@@ -25,8 +24,6 @@ from ..db import get_db
 from ..deps import get_current_user
 from ..models import Account, CopyEvent, CopyLink
 from ..schemas import (
-    AccountIn,
-    AccountOut,
     CopyEventOut,
     CopySettingsOut,
     SlaveAccountIn,
@@ -160,7 +157,13 @@ def update_account(
             account.copy_enabled = False
 
     if payload.settings is not None:
-        account.copy_settings = {**copy_defaults(), **migrate_settings(payload.settings)}
+        # The copier keeps the master's open positions in here too, under names
+        # starting with an underscore. They are not settings, and dropping them
+        # reads as the master having closed everything.
+        kept = {k: v for k, v in (account.copy_settings or {}).items() if k.startswith("_")}
+        account.copy_settings = {
+            **copy_defaults(), **migrate_settings(payload.settings), **kept
+        }
 
     db.commit()
     db.refresh(account)
@@ -339,28 +342,20 @@ def remove_account(account_id: int, db: Session = Depends(get_db)) -> dict[str, 
     # would have the orchestrator start a terminal for an account that is no
     # longer here, which reports in, is adopted, and comes back -- the account
     # you just deleted, returning by itself.
-    stored = str(credentials_status(db).get("login") or "").strip()
-    if account.role == "master" or (stored and account.login.strip() == stored):
+    #
+    # Login *and* server: a slave with the same number at another broker is not
+    # the master, and removing it must not log the master out.
+    stored = credentials_status(db)
+    is_stored = (
+        account.login.strip() == str(stored.get("login") or "").strip()
+        and account.server.strip().lower() == str(stored.get("server") or "").strip().lower()
+    )
+    if account.role == "master" or is_stored:
         clear_credentials(db)
 
     removed = purge_account(db, account)
     db.commit()
     return removed
-
-
-@router.get("/{account_id}/events", response_model=list[CopyEventOut])
-def account_events(
-    account_id: int, limit: int = 100, db: Session = Depends(get_db)
-) -> list[CopyEvent]:
-    _get(db, account_id)
-    return list(
-        db.scalars(
-            select(CopyEvent)
-            .where(CopyEvent.slave_account_id == account_id)
-            .order_by(CopyEvent.created_at.desc())
-            .limit(max(1, min(limit, 500)))
-        )
-    )
 
 
 @router.get("/events/recent", response_model=list[CopyEventOut])
@@ -371,44 +366,3 @@ def recent_events(limit: int = 100, db: Session = Depends(get_db)) -> list[CopyE
             select(CopyEvent).order_by(CopyEvent.created_at.desc()).limit(max(1, min(limit, 500)))
         )
     )
-
-
-@router.patch("/{account_id}/journal", response_model=AccountOut)
-def update_journal_fields(
-    account_id: int, payload: AccountIn, db: Session = Depends(get_db)
-) -> Account:
-    """The journal-side fields, kept separate from the copier's."""
-    account = _get(db, account_id)
-    if payload.name is not None:
-        account.name = payload.name
-    if payload.initial_balance is not None:
-        account.initial_balance = payload.initial_balance
-    if payload.currency is not None:
-        account.currency = payload.currency
-    if payload.is_default:
-        for other in db.scalars(select(Account).where(Account.id != account.id)):
-            other.is_default = False
-        account.is_default = True
-    db.commit()
-    db.refresh(account)
-    return account
-
-
-def halt_account(db: Session, account: Account, reason: str, rule: str = "") -> None:
-    """Record a tripped guard. Used by the copy loop, exposed here for reuse."""
-    account.copy_halted = True
-    account.copy_halt_reason = reason[:255]
-    account.copy_halted_at = datetime.now(timezone.utc)
-    db.add(
-        CopyEvent(
-            slave_account_id=account.id,
-            action="halt",
-            outcome="halted",
-            rule=rule,
-            message=reason,
-        )
-    )
-
-
-def settings_payload(account: Account) -> dict[str, Any]:
-    return {**copy_defaults(), **migrate_settings(account.copy_settings)}

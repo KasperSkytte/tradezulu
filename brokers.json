@@ -90,6 +90,22 @@
       "version": "11.0.0.0~noble-1"
     }
   },
+  "fxify": {
+    "label": "FXIFY",
+    "installer": "https://download.terminal.free/cdn/web/prime.intermarket.group/mt5/fxify5setup.exe",
+    "matches": [
+      "fxify"
+    ],
+    "_entity": "Prime Intermarket Group, for FXIFY -- server name as published on fxify.com",
+    "servers": [
+      "FXIFY-Server"
+    ],
+    "tradingview_prefix": "",
+    "wine": {
+      "branch": "devel",
+      "version": "11.21~noble-1"
+    }
+  },
   "dukascopy": {
     "label": "Dukascopy Bank",
     "installer": "https://download.terminal.free/cdn/web/dukascopy.bank.sa/mt5/dukascopy5setup.exe",

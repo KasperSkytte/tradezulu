@@ -286,10 +286,3 @@ export function outcomeClass(
   if (outcome === 'breakeven') return 'text-[var(--tz-breakeven-text)]'
   return pnlClass(value)
 }
-
-/** Mark colour (bars, areas, dots) for a signed value. */
-export function pnlColor(value: number | null | undefined): string {
-  if (value === null || value === undefined || value === 0) return 'var(--tz-flat)'
-  return value > 0 ? 'var(--tz-gain)' : 'var(--tz-loss)'
-}
-

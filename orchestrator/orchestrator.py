@@ -70,6 +70,11 @@ class DockerError(RuntimeError):
     pass
 
 
+#: What one container can fail with: Docker refusing, or not answering in time.
+#: Caught per account, so one that is stuck does not hold up the others.
+FAILURES = (DockerError, OSError, http.client.HTTPException)
+
+
 def docker(method: str, path: str, body: dict | None = None, query: dict | None = None,
            timeout: float = STOP_GRACE + 30, raw: bool = False):
     if query:
@@ -259,9 +264,13 @@ def maintenance_due(plan: dict, state: dict) -> bool:
 
 
 def reconcile(state: dict) -> None:
-    plan = tz("GET", "/agent/terminals") or {}
-    wanted = {int(t["account_id"]): t for t in plan.get("terminals", [])}
-    known = {int(a) for a in plan.get("known_accounts", [])}
+    plan = tz("GET", "/agent/terminals")
+    # An account missing from the plan loses its data, so an answer that is not
+    # a plan must never be read as an empty one.
+    if not isinstance(plan, dict) or not {"terminals", "known_accounts"} <= plan.keys():
+        raise RuntimeError("TradeZulu's answer was not a plan; leaving every terminal as it is")
+    wanted = {int(t["account_id"]): t for t in plan["terminals"]}
+    known = {int(a) for a in plan["known_accounts"]}
     best = images()
     containers = {
         int(c["Labels"]["tz.account"]): c
@@ -269,15 +278,24 @@ def reconcile(state: dict) -> None:
         if c["Labels"].get("tz.account", "").isdigit()
     }
     weekly = maintenance_due(plan, state)
+    if weekly:
+        # Written down before it is done. Afterwards, a pass that fails on the
+        # way through would restart the same terminals again on the next one,
+        # every few seconds until midnight.
+        log.info("weekly restart")
+        state["maintenance"] = datetime.now().date().isoformat()
+        save_state(state)
     restarts = state.setdefault("restart_tokens", {})
     reports = []
 
-    for account_id, container in list(containers.items()):
+    for account_id, container in containers.items():
         if account_id not in wanted:
             # Forgotten: the data goes too. Merely without a password: keep the
             # data, since the saved login and history are still that account's.
-            remove(container, with_volume=account_id not in known)
-            containers.pop(account_id)
+            try:
+                remove(container, with_volume=account_id not in known)
+            except FAILURES as error:
+                log.error("account %s: could not remove its terminal: %s", account_id, error)
 
     for account_id, entry in wanted.items():
         broker = broker_for(entry["server"])
@@ -293,20 +311,20 @@ def reconcile(state: dict) -> None:
 
         token = entry.get("restart_token") or ""
         restart_asked = bool(token) and restarts.get(str(account_id)) != token
-        if container is not None:
-            labels = container["Labels"]
-            if labels.get("tz.incarnation", "") != (entry.get("created_at") or ""):
-                remove(container, with_volume=True)
-                container = None
-            elif labels.get("tz.credentials") != credentials_hash(entry):
-                remove(container, with_volume=False)
-                container = None
-            elif labels.get("tz.image.id") != image["id"] and (weekly or restart_asked):
-                log.info("moving account %s to %s", account_id, image["ref"])
-                remove(container, with_volume=False)
-                container = None
-
         try:
+            if container is not None:
+                labels = container["Labels"]
+                if labels.get("tz.incarnation", "") != (entry.get("created_at") or ""):
+                    remove(container, with_volume=True)
+                    container = None
+                elif labels.get("tz.credentials") != credentials_hash(entry):
+                    remove(container, with_volume=False)
+                    container = None
+                elif labels.get("tz.image.id") != image["id"] and (weekly or restart_asked):
+                    log.info("moving account %s to %s", account_id, image["ref"])
+                    remove(container, with_volume=False)
+                    container = None
+
             if container is None:
                 create(entry, image)
             elif restart_asked or weekly:
@@ -317,7 +335,7 @@ def reconcile(state: dict) -> None:
                 if not status.get("fatal"):
                     log.info("starting %s again", name_for(account_id))
                     docker("POST", f"/containers/{container['Id']}/start")
-        except DockerError as error:
+        except FAILURES as error:
             log.error("account %s: %s", account_id, error)
             reports.append({**report, "phase": "failed", "message": str(error)[:400]})
             continue
@@ -338,9 +356,6 @@ def reconcile(state: dict) -> None:
             "vnc_host": name_for(account_id) if running else "",
         })
 
-    if weekly:
-        state["maintenance"] = datetime.now().date().isoformat()
-        log.info("weekly restart done")
     tz("POST", "/agent/terminals/state", {"terminals": reports})
 
 

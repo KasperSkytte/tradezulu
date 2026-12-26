@@ -6,7 +6,7 @@ Two kinds of rule live here:
   trade; it never touches anything already running.
 * **guards** — evaluated continuously against the slave's whole account. A
   guard that trips is an account-level event: by default it flattens the
-  account and stops copying until the next trading day.
+  account and stops copying until somebody clears the halt.
 
 Both are pure functions over a snapshot, so the entire rule set is covered by
 tests rather than by finding out on a live account.
@@ -415,21 +415,3 @@ def positions_to_close_early(
                         )
                     )
     return out
-
-
-def evaluate(
-    master: MasterTrade,
-    volume: float,
-    spec: SymbolSpec,
-    snapshot: SlaveSnapshot,
-    config: RiskConfig,
-    today: date,
-) -> Decision:
-    """The whole rule set for opening one copy, in precedence order."""
-    for check in (
-        check_account_guards(snapshot, config),
-        check_consistency(snapshot, config, today),
-    ):
-        if not check.allowed:
-            return check
-    return check_trade_gates(master, volume, spec, snapshot, config)

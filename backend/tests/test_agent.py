@@ -894,7 +894,7 @@ class TestTheChartWindowReachesTheTerminal:
 class TestReportingWhatATerminalIsDoing:
     """The orchestrator is the only thing that can tell why there is no terminal.
 
-    A MetaTrader still installing, one sitting on a login the broker refused,
+    A MetaTrader still starting, one sitting on a login the broker refused,
     and one abandoned twenty minutes ago are identical from here: no Expert
     Advisor has reported for any of them. The accounts page said "no terminal
     yet" for all three, which is true of all three and useful about none.
@@ -907,7 +907,7 @@ class TestReportingWhatATerminalIsDoing:
                 "terminals": [
                     {
                         "account_id": slave.id,
-                        "phase": "installing",
+                        "phase": "retrying",
                         "message": "Building its MetaTrader install.",
                         "attempts": 0,
                     }
@@ -918,7 +918,7 @@ class TestReportingWhatATerminalIsDoing:
         assert response.status_code == 204
         db.expire_all()
         state = db.get(Account, slave.id).terminal_state
-        assert state["phase"] == "installing"
+        assert state["phase"] == "retrying"
         assert state["message"] == "Building its MetaTrader install."
         assert state["at"]
 
@@ -935,7 +935,7 @@ class TestReportingWhatATerminalIsDoing:
         assert row["terminal_state"]["attempts"] == 4
 
     def test_the_newest_report_replaces_the_last(self, auth_client, db, slave):
-        for phase in ("installing", "starting", "running"):
+        for phase in ("starting", "retrying", "running"):
             auth_client.post(
                 "/api/agent/terminals/state",
                 json={"terminals": [{"account_id": slave.id, "phase": phase}]},
@@ -1324,3 +1324,33 @@ class TestWhichDayADailyLimitMeasures:
         db.refresh(slave)
         assert slave.broker_utc_offset_minutes == 180
         assert slave.day_start_date == trading_day_for(db, slave)
+
+
+class TestAHeldPollReportsOnce:
+    def test_its_results_are_recorded_once(self, auth_client, master, slave, db, monkeypatch):
+        """Waking a held request plans again; it must not replay the results
+        that arrived with it."""
+        from app.routers import agent as router
+
+        async def woken(*_args):
+            return True
+
+        monkeypatch.setattr(router, "wait_for_work", woken)
+        arm(auth_client, slave)
+        result = {"id": "abc", "ok": False, "action": "close", "master_position_id": 7,
+                  "message": "close rejected"}
+        auth_client.post("/api/agent/poll?wait=1",
+                         json=account_payload("9001", "Slave-Server", results=[result]))
+        assert db.scalar(select(func.count()).select_from(CopyEvent)
+                         .where(CopyEvent.rule == "abc")) == 1
+
+
+def test_removing_a_slave_with_the_masters_number_keeps_the_master(auth_client, db, master):
+    from app.services.credentials import credentials_status, save_credentials
+
+    save_credentials(db, "Master-Server", "5000", "secret")
+    db.commit()
+    twin = auth_client.post("/api/accounts", json={"login": "5000", "server": "Other-Server"})
+    assert auth_client.delete(f"/api/accounts/{twin.json()['id']}").status_code == 200
+    db.expire_all()
+    assert credentials_status(db)["configured"]
