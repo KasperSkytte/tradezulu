@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1](https://github.com/KasperSkytte/tradezulu/compare/v2.1.0...v2.1.1) (2026-12-26)
+
+
+### Bug fixes
+
+* **terminal:** start the Expert Advisor on a symbol the broker has ([9015fc8](https://github.com/KasperSkytte/tradezulu/commit/9015fc8d14f58fe05b78249c37b39a6100dc2df7))
+
 ## [2.1.0](https://github.com/KasperSkytte/tradezulu/compare/v2.0.0...v2.1.0) (2026-12-26)
 
 
