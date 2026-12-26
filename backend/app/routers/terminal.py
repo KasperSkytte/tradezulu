@@ -133,17 +133,17 @@ async def _pump(read, write, name: str) -> None:
 def _phase_message(state: dict) -> str:
     """What the screen is showing, for a screen that is showing nothing.
 
-    A terminal that has not been installed yet draws on an empty display, and
+    A terminal that has not started yet draws on an empty display, and
     an empty display is black. Black with no explanation reads as a broken
     viewer -- it did here -- so the page is given the words to put over it.
     """
     phase = str(state.get("phase") or "")
     return {
-        "installing": "This terminal is still being built. The screen stays "
-        "empty until MetaTrader is installed on it.",
         "starting": "MetaTrader is starting. Give it a moment to draw.",
         "quiet": "The terminal was reporting and has stopped. What is on its "
         "screen is the best clue why.",
+        "rejected": "The broker refused this account's login. Check its number, "
+        "password and server.",
         "failed": "This terminal was given up on. Its screen is the best clue "
         "why.",
     }.get(phase, "")

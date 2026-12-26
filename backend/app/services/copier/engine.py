@@ -11,7 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from enum import Enum
-from typing import Any
 
 from .risk import (
     BreachAction,
@@ -31,6 +30,7 @@ from .sizing import (
     SizingConfig,
     SymbolSpec,
     compute_volume,
+    round_to_step,
 )
 from .symbols import SymbolRules, resolve
 
@@ -39,6 +39,8 @@ class ActionType(str, Enum):
     OPEN = "open"
     CLOSE = "close"
     MODIFY = "modify"
+    #: Close part of a copy, because the master closed part of its trade.
+    REDUCE = "reduce"
     #: Recorded, not executed: a copy that was considered and refused.
     SKIP = "skip"
     #: Account-level stop.
@@ -55,21 +57,15 @@ class Action:
     volume: float = 0.0
     stop_loss: float | None = None
     take_profit: float | None = None
-    #: Set on CLOSE/MODIFY for a position we already own.
+    #: Set on CLOSE/MODIFY/REDUCE for a position we already own.
     slave_position_id: int | None = None
+    #: On REDUCE, the lots to be left with. ``volume`` is what that closes, but
+    #: this is what the terminal is told: carrying it out twice changes nothing.
+    keep: float = 0.0
+    #: On OPEN, the size of the master's trade this copy was measured against.
+    master_volume: float = 0.0
     reason: str = ""
     rule: str = ""
-
-    def as_event(self) -> dict[str, Any]:
-        return {
-            "action": self.type.value,
-            "master_position_id": self.master_position_id,
-            "symbol": self.slave_symbol or self.symbol,
-            "direction": self.direction,
-            "volume": self.volume,
-            "rule": self.rule,
-            "message": self.reason,
-        }
 
 
 @dataclass
@@ -109,6 +105,10 @@ class CopiedPosition:
     stop_loss: float | None = None
     take_profit: float | None = None
     profit: float = 0.0
+    #: What the master and this slave each held when the copy was made. Zero
+    #: when not known, and then a partial close cannot be measured.
+    master_volume: float = 0.0
+    opened_volume: float = 0.0
 
 
 @dataclass
@@ -219,14 +219,17 @@ def plan(
         guard = check_consistency(context.snapshot, context.risk, today)
 
     if guard.verdict is Verdict.HALT:
-        actions.append(
-            Action(
-                ActionType.HALT,
-                0,
-                reason=guard.reason,
-                rule=guard.rule,
+        # Said once. The guard usually stays tripped, and what it closes is
+        # asked for again below until the broker has actually closed it.
+        if not context.halted:
+            actions.append(
+                Action(
+                    ActionType.HALT,
+                    0,
+                    reason=guard.reason,
+                    rule=guard.rule,
+                )
             )
-        )
         if context.risk.breach_action is BreachAction.CLOSE_ALL or (
             context.risk.breach_action is BreachAction.FLATTEN_ON_EQUITY_STOP
             and guard.rule.startswith("equity_stop")
@@ -247,7 +250,9 @@ def plan(
                 )
                 already_closing.add(copied.master_position_id)
         # Nothing below this point may add exposure.
-        return actions
+        return actions + _mirror_actions(
+            by_master_id, context, already_closing, mirror_stops
+        )
 
     if guard.verdict is Verdict.SKIP:
         # A guard that refuses rather than halts -- an equity nobody can read,
@@ -293,16 +298,83 @@ def plan(
     return actions
 
 
+def _reduce_actions(
+    by_master_id: dict[int, MasterPosition],
+    context: SlaveContext,
+    already_closing: set[int],
+) -> list[Action]:
+    """Take the same share off each copy as the master has taken off its trade.
+
+    Worked out from what both sides opened with rather than from the last step,
+    so a trade closed in four parts comes down in four parts without drifting,
+    and a pass that is repeated asks for nothing new. A copy already smaller
+    than that -- reduced by hand, say -- is left as it is, and a master that
+    adds to a trade adds nothing here: that is new risk nobody sized.
+    """
+    out: list[Action] = []
+    for copied in context.copied:
+        master = by_master_id.get(copied.master_position_id)
+        if master is None or copied.master_position_id in already_closing:
+            continue
+        if copied.master_volume <= 0 or copied.opened_volume <= 0:
+            continue
+        share = master.volume / copied.master_volume
+        if share >= 1:
+            continue
+        spec = context.specs.get(copied.slave_symbol.upper())
+        if spec is None:
+            continue
+
+        # Down to the lot step, so never a larger share than the master closed,
+        # and never below the smallest position the broker will hold.
+        excess = min(
+            copied.volume - copied.opened_volume * share, copied.volume - spec.volume_min
+        )
+        volume = round_to_step(excess, spec.volume_step) if excess > 0 else 0.0
+        if volume <= 0 or volume < spec.volume_min:
+            if copied.volume >= copied.opened_volume:
+                out.append(
+                    Action(
+                        ActionType.SKIP,
+                        copied.master_position_id,
+                        symbol=master.symbol,
+                        slave_symbol=copied.slave_symbol,
+                        direction=copied.direction,
+                        reason=(
+                            f"the master closed {1 - share:.0%} of this, and "
+                            f"{copied.volume:g} lots is too small to split that way -- "
+                            "it stays open until the master closes the rest"
+                        ),
+                        rule="partial_too_small",
+                    )
+                )
+            continue
+        out.append(
+            Action(
+                ActionType.REDUCE,
+                copied.master_position_id,
+                slave_symbol=copied.slave_symbol,
+                direction=copied.direction,
+                slave_position_id=copied.slave_position_id,
+                volume=volume,
+                keep=round(copied.volume - volume, 8),
+                reason=f"the master closed {1 - share:.0%} of this position",
+                rule="mirror_partial",
+            )
+        )
+    return out
+
+
 def _mirror_actions(
     by_master_id: dict[int, MasterPosition],
     context: SlaveContext,
     already_closing: set[int],
     mirror_stops: bool,
 ) -> list[Action]:
+    out = _reduce_actions(by_master_id, context, already_closing)
     if not mirror_stops:
-        return []
+        return out
 
-    out: list[Action] = []
     for copied in context.copied:
         if copied.master_position_id in already_closing:
             continue
@@ -443,6 +515,7 @@ def _plan_open(
         volume=sized.volume,
         stop_loss=master.stop_loss,
         take_profit=master.take_profit,
+        master_volume=master.volume,
         reason=sized.reason,
         rule="copy_open",
     )

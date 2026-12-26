@@ -55,7 +55,7 @@ export function TerminalViewer({
 
     const start = async () => {
       // Asked before the socket is opened, so a terminal that is still
-      // installing gets a sentence rather than a failed connection.
+      // starting gets a sentence rather than a failed connection.
       let info: Viewable
       try {
         info = await api.get<Viewable>(`/terminal/${accountId}`)

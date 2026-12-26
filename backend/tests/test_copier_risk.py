@@ -16,7 +16,6 @@ from app.services.copier.risk import (
     check_account_guards,
     check_consistency,
     check_trade_gates,
-    evaluate,
     positions_to_close_early,
 )
 from app.services.copier.sizing import MasterTrade, SymbolSpec
@@ -55,7 +54,9 @@ def position(symbol="EURUSD", direction="long", volume=1.0, profit=0.0, stop=1.0
 
 class TestNoLimits:
     def test_an_empty_config_allows_everything(self):
-        assert evaluate(TRADE, 1.0, EURUSD, snapshot(), RiskConfig(), TODAY).allowed
+        assert check_account_guards(snapshot(), RiskConfig()).allowed
+        assert check_consistency(snapshot(), RiskConfig(), TODAY).allowed
+        assert check_trade_gates(TRADE, 1.0, EURUSD, snapshot(), RiskConfig()).allowed
 
 
 class TestEquityStops:
@@ -287,24 +288,23 @@ class TestEarlyProfitTaking:
         assert positions_to_close_early([position(profit=99_999.0)], RiskConfig(), SPECS) == []
 
 
-class TestPrecedence:
-    def test_an_account_halt_beats_a_healthy_trade(self):
+class TestVerdicts:
+    def test_an_equity_floor_halts(self):
         config = RiskConfig(equity_stop_amount=60_000.0, max_open_positions=99)
-        result = evaluate(TRADE, 0.01, EURUSD, snapshot(), config, TODAY)
+        result = check_account_guards(snapshot(), config)
         assert result.verdict is Verdict.HALT
         assert result.rule == "equity_stop_amount"
 
-    def test_consistency_is_checked_before_per_trade_rules(self):
-        config = RiskConfig(
-            max_day_share_of_profit_percent=10.0, max_lot=0.001, max_lot_refuses=True
-        )
+    def test_the_consistency_cap_halts(self):
+        config = RiskConfig(max_day_share_of_profit_percent=10.0)
         state = snapshot(day_realised_pnl=5_000.0, realised_by_day={date(2026, 7, 26): 100.0})
-        assert evaluate(TRADE, 1.0, EURUSD, state, config, TODAY).verdict is Verdict.HALT
+        assert check_consistency(state, config, TODAY).verdict is Verdict.HALT
 
     def test_a_skip_is_not_a_halt(self):
         """A refused trade must not stop the account from copying others."""
         config = RiskConfig(max_lot=0.5, max_lot_refuses=True)
-        assert evaluate(TRADE, 1.0, EURUSD, snapshot(), config, TODAY).verdict is Verdict.SKIP
+        decision = check_trade_gates(TRADE, 1.0, EURUSD, snapshot(), config)
+        assert decision.verdict is Verdict.SKIP
 
 
 class TestBreachAction:

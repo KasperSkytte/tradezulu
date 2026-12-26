@@ -29,6 +29,7 @@ def test_the_server_name_picks_the_broker(orch):
     assert orch.broker_for("VantageMarkets-Live 8") == "vantage"
     assert orch.broker_for("FalconMarkets-Server") == "falcon"
     assert orch.broker_for("Dukascopy-demo-mt5-1") == "dukascopy"
+    assert orch.broker_for("FXIFY-Server") == "fxify"
     assert orch.broker_for("MetaQuotes-Demo") == "default"
 
 
@@ -91,3 +92,92 @@ def test_maintenance_runs_once_in_its_window(orch, monkeypatch):
     assert orch.maintenance_due(plan, {})
     assert not orch.maintenance_due(plan, {"maintenance": "2026-11-08"})
     assert not orch.maintenance_due({"maintenance": {"weekday": 6, "hour": 4}}, {})
+
+
+# --- one pass, against a pretend Docker -----------------------------------------
+
+class FakeDocker:
+    def __init__(self, orch, accounts, fail=()):
+        self.calls, self.fail = [], set(fail)
+        self.containers = [
+            {"Id": f"c{a}", "Names": [f"/tradezulu-terminal-{a}"], "State": "running",
+             "Labels": {"tz.account": str(a), "tz.incarnation": "", "tz.image.id": "img",
+                        "tz.credentials": orch.credentials_hash(entry(a))}}
+            for a in accounts
+        ]
+
+    def __call__(self, method, path, body=None, query=None, **_kwargs):
+        self.calls.append(f"{method} {path}")
+        if any(f in path and method != "GET" for f in self.fail):
+            raise TimeoutError("timed out")
+        if path == "/images/json":
+            return [image("vantage", 6410, 1, "tradezulu-terminal:vantage-6410-wine11.0", "img")]
+        if path == "/containers/json":
+            wanted = [x for x in query["filters"]["label"] if x.startswith("tz.account=")]
+            return [c for c in self.containers
+                    if not wanted or wanted[0] == f"tz.account={c['Labels']['tz.account']}"]
+        if path.endswith("/archive"):
+            return b""
+        return None
+
+    def did(self, text):
+        return [c for c in self.calls if text in c]
+
+
+def entry(account):
+    return {"account_id": account, "login": str(account), "server": "VantageMarkets-Demo",
+            "password": "p", "created_at": "", "restart_token": ""}
+
+
+def run(orch, monkeypatch, docker, plan, state, weekly=False):
+    posted = []
+
+    def tz(method, path, body=None):
+        if method == "GET":
+            return plan
+        posted.append(body)
+        return None
+
+    monkeypatch.setattr(orch, "docker", docker)
+    monkeypatch.setattr(orch, "tz", tz)
+    if weekly is not None:
+        monkeypatch.setattr(
+            orch, "maintenance_due", lambda _p, s: weekly and not s.get("maintenance"))
+    orch.reconcile(state)
+    return posted
+
+
+@pytest.mark.parametrize("plan", [None, {}, {"terminals": []}])
+def test_an_answer_that_is_not_a_plan_removes_nothing(orch, monkeypatch, plan):
+    docker = FakeDocker(orch, [1, 2])
+    with pytest.raises(RuntimeError):
+        run(orch, monkeypatch, docker, plan, {})
+    assert not docker.did("DELETE")
+
+
+def test_a_forgotten_account_loses_its_container_and_volume(orch, monkeypatch):
+    docker = FakeDocker(orch, [1, 2])
+    run(orch, monkeypatch, docker, {"terminals": [entry(1)], "known_accounts": [1]}, {})
+    assert docker.did("DELETE") == ["DELETE /containers/c2",
+                                    "DELETE /volumes/tradezulu-terminal-2-data"]
+
+
+def test_one_stuck_container_does_not_hold_up_the_rest(orch, monkeypatch):
+    plan = {"terminals": [entry(2), entry(3)], "known_accounts": [2, 3]}
+    docker = FakeDocker(orch, [1, 2, 3], fail=["c1", "c2"])
+    posted = run(orch, monkeypatch, docker, plan, {}, weekly=True)
+    assert docker.did("c3/restart")
+    phases = {r["account_id"]: r["phase"] for r in posted[0]["terminals"]}
+    assert phases[2] == "failed" and phases[3] == "starting"
+
+
+def test_the_weekly_restart_happens_once_even_when_the_pass_fails(orch, monkeypatch):
+    """The date used to be written at the end, so a pass that failed on the way
+    restarted the same terminals every fifteen seconds for the rest of the day."""
+    plan = {"terminals": [entry(1)], "known_accounts": [1]}
+    docker, state = FakeDocker(orch, [1]), {}
+    monkeypatch.setattr(orch, "read_status", lambda _c: 1 / 0)
+    for _ in range(3):
+        with pytest.raises(ZeroDivisionError):
+            run(orch, monkeypatch, docker, plan, state, weekly=True)
+    assert len(docker.did("/restart")) == 1

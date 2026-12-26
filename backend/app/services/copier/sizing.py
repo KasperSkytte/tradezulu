@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
 
 
@@ -108,9 +109,9 @@ def round_to_step(volume: float, step: float) -> float:
     if step <= 0:
         return volume
     steps = math.floor(round(volume / step, 8))
-    # Lot steps are decimal (0.01, 0.1, 1); derive the precision from the step
-    # so 0.1 + 0.2 style noise never reaches the broker.
-    precision = max(0, -math.floor(math.log10(step))) if step < 1 else 0
+    # Lot steps are decimal (0.01, 0.1, 0.25, 1); as many places as the step
+    # itself has, so 0.1 + 0.2 style noise never reaches the broker.
+    precision = max(0, -Decimal(repr(step)).normalize().as_tuple().exponent)
     return round(steps * step, precision)
 
 

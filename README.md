@@ -77,7 +77,9 @@ docker compose run --rm --service-ports -e TZ_DEMO=1 tradezulu demo
  - Guards that flatten the account and stop copying: equity stop below peak,
   daily drawdown, daily profit target, and prop-firm rules for banking a
   winner and capping one day's share of the profit.
- - Stop and target moves follow through; a close is a close everywhere. Symbol
+ - Stop and target moves follow through; a close is a close everywhere, and a
+  partial close takes the same share off every copy, down to the lot step. A
+  copy too small to split stays whole until the master closes the rest. Symbol
   differences (`EURUSD`, `EURUSD.r`, `FX_EURUSD`) are resolved per account,
   never guessed.
  - A copy has a deadline — one second out of the box, adjustable per account,

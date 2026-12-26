@@ -17,7 +17,6 @@ import {
   BarChart,
   Cell,
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
   PolarAngleAxis,
@@ -32,7 +31,7 @@ import {
   YAxis,
 } from 'recharts'
 import type { ReactNode } from 'react'
-import { dateOnly, money, num, percent } from '../lib/format'
+import { money, num, percent } from '../lib/format'
 
 const AXIS = {
   stroke: 'var(--tz-text-faint)',
@@ -569,5 +568,3 @@ export function OutcomeSplit({
     </div>
   )
 }
-
-export { AXIS, GRID, Legend, dateOnly }

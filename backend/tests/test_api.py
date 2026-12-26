@@ -710,3 +710,62 @@ class TestChangingTheStoredAccount:
         save_credentials(db, "S", "1111", "password-for-1111")
         save_credentials(db, "S", "2222", None)
         assert get_credentials(db)["password"] == "", "2222 must not inherit 1111's password"
+
+
+class TestTwoBrokersOneNumber:
+    def test_the_cursor_is_for_the_server_that_asked(self, client):
+        """The same account number exists at two brokers. Handed the other
+        one's cursor, a terminal skips its own history for good."""
+        first = deal_payload(datetime(2026, 6, 1, 10), position_id=900_000)
+        client.post("/api/mt5/ingest", json=first, headers=INGEST_HEADERS)
+        second = deal_payload(datetime(2026, 6, 1, 10), position_id=100)
+        second["account"]["server"] = "OtherBroker-Live 8"
+        client.post("/api/mt5/ingest", json=second, headers=INGEST_HEADERS)
+
+        def ticket(**params):
+            return client.get("/api/mt5/cursor", params={"login": "5000123", **params},
+                              headers=INGEST_HEADERS).json()["last_deal_ticket"]
+
+        assert ticket(server="OtherBroker-Live 8") == 101
+        assert ticket(server="testbroker-live") == 900_001
+        assert ticket(server="ThirdBroker-Live") == 0
+        assert ticket() == 900_001  # an Expert Advisor too old to say
+
+
+class TestCandlesStillForming:
+    def _send(self, client, close, volume, opened=1.10):
+        body = {**deal_payload(datetime(2026, 6, 1, 10)), "deals": [], "candles": [{
+            "symbol": "EURUSD", "timeframe": "M5",
+            "candles": [{"time": iso(datetime(2026, 6, 1, 10)), "open": opened, "high": 1.2,
+                         "low": 1.0, "close": close, "volume": volume}],
+        }]}
+        assert client.post("/api/mt5/ingest", json=body, headers=INGEST_HEADERS).status_code == 200
+
+    def _stored(self, db):
+        from app.models import Candle
+        db.expire_all()
+        return db.scalars(select(Candle)).one()
+
+    def test_a_bar_sent_half_made_is_finished_later(self, client, db):
+        # The newest bar goes out the moment a trade closes, minutes before
+        # the bar itself does.
+        self._send(client, 1.11, 10)
+        self._send(client, 1.15, 90)
+        assert (self._stored(db).close, self._stored(db).volume) == (1.15, 90)
+
+    def test_another_brokers_bar_does_not_replace_it(self, client, db):
+        self._send(client, 1.11, 10)
+        self._send(client, 1.15, 90, opened=1.1003)
+        assert self._stored(db).close == 1.11
+
+
+def test_rebuilding_respects_the_clock_setting(auth_client, monkeypatch):
+    from app.routers import mt5
+
+    seen = []
+    monkeypatch.setattr(mt5, "rebuild_trades", lambda *a, **k: seen.append((a, k)) or 0)
+    auth_client.put("/api/settings", json={"general": {"times": "local"}})
+    seen.clear()
+    auth_client.post("/api/mt5/rebuild")
+    assert seen
+    assert all(k.get("times_mode") == "local" for _, k in seen)

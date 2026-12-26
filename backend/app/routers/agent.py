@@ -31,9 +31,8 @@ from starlette.concurrency import run_in_threadpool
 from ..config import settings
 from ..db import get_db
 from ..deps import require_ingest_auth
-from ..models import Account, CopyEvent
+from ..models import Account
 from ..schemas import (
-    AgentCommandResult,
     AgentPollIn,
     AgentPollOut,
     TerminalStatesIn,
@@ -292,7 +291,10 @@ async def poll(
     db.close()
     if not await wait_for_work(reply.account_id, min(wait, HOLD_SECONDS)):
         return reply
-    return await run_in_threadpool(_handle_poll, payload, db)
+    # Without what has been folded in already: replaying the results would log
+    # each of them a second time.
+    again = payload.model_copy(update={"results": [], "symbols": []})
+    return await run_in_threadpool(_handle_poll, again, db)
 
 
 def _handle_poll(payload: AgentPollIn, db: Session) -> AgentPollOut:
@@ -359,23 +361,13 @@ def _handle_poll(payload: AgentPollIn, db: Session) -> AgentPollOut:
     )
 
 
-@router.post("/result", status_code=status.HTTP_204_NO_CONTENT)
-def result(payload: AgentCommandResult, db: Session = Depends(get_db)) -> None:
-    """Report a command's outcome out of band, for a terminal that prefers to."""
-    account = db.get(Account, payload.account_id)
-    if account is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such account")
-    record_result(db, account, payload)
-    db.commit()
-
-
 @router.post("/terminals/state", status_code=status.HTTP_204_NO_CONTENT)
 def terminal_states(payload: TerminalStatesIn, db: Session = Depends(get_db)) -> None:
     """Record what the orchestrator says each terminal is doing.
 
-    The orchestrator (reading each terminal's own status) is the only thing that can tell a MetaTrader still
-    installing from one sitting on a refused login from one that was given up
-    on twenty minutes ago. Until it sent this, the journal knew only whether an
+    The orchestrator, reading each terminal's own status, is the only thing
+    that can tell a MetaTrader still starting from one sitting on a refused
+    login from one that was given up on twenty minutes ago. Until it sent this, the journal knew only whether an
     Expert Advisor had ever reported, so all three read as "no terminal yet"
     and none of them suggested what to do about it.
 
@@ -498,7 +490,6 @@ def terminals(db: Session = Depends(get_db)) -> dict[str, Any]:
     config = get_app_settings(db)
     return {
         "callback_url": settings.internal_url.rstrip("/") + "/api",
-        "api_key": settings.ingest_token or "",
         # Every account, including ones with no credentials, which is not the
         # same list as the terminals above. It is what lets the orchestrator
         # tell "this account has no password yet" from "this account was
@@ -512,26 +503,3 @@ def terminals(db: Session = Depends(get_db)) -> dict[str, Any]:
         },
         "terminals": wanted,
     }
-
-
-@router.get("/hello")
-def hello(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """A cheap check the EA can call to prove its URL and token are right."""
-    return {
-        "ok": True,
-        "accounts": [
-            {"login": a.login, "server": a.server, "role": a.role}
-            for a in db.scalars(select(Account))
-        ],
-    }
-
-
-def log_event(db: Session, account: Account, action: str, outcome: str, message: str) -> None:
-    db.add(
-        CopyEvent(
-            slave_account_id=account.id,
-            action=action,
-            outcome=outcome,
-            message=message[:2000],
-        )
-    )
