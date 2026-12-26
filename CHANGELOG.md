@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/KasperSkytte/tradezulu/compare/v2.0.0...v2.1.0) (2026-12-26)
+
+
+### Features
+
+* **terminal:** build from an installer you already have ([ac8b8c5](https://github.com/KasperSkytte/tradezulu/commit/ac8b8c53edc18f0a224250abdc4884b6dc139efd))
+
 ## [2.0.0](https://github.com/KasperSkytte/tradezulu/compare/v1.36.1...v2.0.0) (2026-12-26)
 
 
