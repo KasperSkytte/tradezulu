@@ -85,8 +85,8 @@ class Account(Base):
     broker_utc_offset_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # What the orchestrator last said this account's terminal was doing:
     # {"phase", "message", "attempts", "at"}. The orchestrator is the only thing
-    # that can tell installing from starting from given-up, and without this it
-    # kept that to itself -- so a terminal that was still building MetaTrader
+    # that can tell starting from refused from given-up, and without this it
+    # kept that to itself -- so a terminal that was still starting MetaTrader
     # and one that had been abandoned twenty minutes ago read identically.
     terminal_state: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     last_sync_source: Mapped[str] = mapped_column(String(32), default="")
@@ -97,7 +97,7 @@ class Account(Base):
     # both are deliberately turned on, one account at a time.
     copy_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     copy_dry_run: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Set when a guard trips; cleared by the user or at the next trading day.
+    # Set when a guard trips, and cleared by the user: it does not lift itself.
     copy_halted: Mapped[bool] = mapped_column(Boolean, default=False)
     copy_halt_reason: Mapped[str] = mapped_column(String(255), default="")
     copy_halted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -353,7 +353,7 @@ class CopyLink(Base):
     stop_loss: Mapped[float | None] = mapped_column(Float, nullable=True)
     take_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
 
-    # open | closed | failed | skipped
+    # pending | open | closed | expired
     status: Mapped[str] = mapped_column(String(16), default="open", index=True)
     sizing_reason: Mapped[str] = mapped_column(String(255), default="")
     close_reason: Mapped[str] = mapped_column(String(255), default="")
