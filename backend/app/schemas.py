@@ -620,7 +620,7 @@ class TerminalStateIn(BaseModel):
     """One terminal, as the orchestrator currently sees it."""
 
     account_id: int
-    #: installing | starting | retrying | running | quiet | failed
+    #: starting | retrying | running | quiet | rejected | failed | stopped
     phase: str = Field(default="", max_length=24)
     message: str = Field(default="", max_length=400)
     attempts: int = 0

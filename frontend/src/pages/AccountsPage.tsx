@@ -373,7 +373,6 @@ function AccountRow({
 //: How the orchestrator's phases read, and how alarming each one looks.
 const PHASES: Record<string, { label: string; tone: string; icon: 'ok' | 'wait' | 'bad' }> = {
   running: { label: 'terminal up', tone: 'border-gain-500/40 bg-gain-500/10 text-gain-400', icon: 'ok' },
-  installing: { label: 'installing', tone: 'text-[var(--tz-text-muted)]', icon: 'wait' },
   starting: { label: 'starting', tone: 'text-[var(--tz-text-muted)]', icon: 'wait' },
   retrying: { label: 'retrying', tone: 'border-[var(--tz-border)] text-[var(--tz-text-muted)]', icon: 'wait' },
   quiet: { label: 'quiet', tone: 'border-loss-500/40 bg-loss-500/10 text-loss-400', icon: 'bad' },
@@ -393,7 +392,7 @@ function TerminalPill({ account }: { account: SlaveAccount }) {
   const reporting = seen > 0 && Date.now() - seen < 2 * 60 * 1000
 
   // What the orchestrator says, which is the only thing that can tell a
-  // MetaTrader still installing from one that was given up on. It is not
+  // MetaTrader still starting from one that was given up on. It is not
   // always there -- an Expert Advisor can report from a terminal nothing here
   // provisioned -- so a terminal that is plainly working says so regardless.
   const state = account.terminal_state ?? {}
@@ -418,7 +417,7 @@ function TerminalPill({ account }: { account: SlaveAccount }) {
   const icon =
     known.icon === 'ok' ? <Check size={11} />
     : known.icon === 'bad' ? <AlertTriangle size={11} />
-    : <Loader2 size={11} className={phase === 'installing' || phase === 'starting' ? 'animate-spin' : undefined} />
+    : <Loader2 size={11} className={phase === 'starting' ? 'animate-spin' : undefined} />
 
   return (
     <Pill
